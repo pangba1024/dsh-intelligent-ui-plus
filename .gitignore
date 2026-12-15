@@ -1,0 +1,15 @@
+node_modules/
+lib/
+coverage/
+.vitest/
+dist/
+*.tsbuildinfo
+*.log
+.env
+.env.*
+.DS_Store
+*.tgz
+
+# Internal design/research docs are local-only by default. Remove this line if
+# you want them versioned; the npm `files` whitelist already excludes them.
+internal-docs/

@@ -1,0 +1,22 @@
+dsh-intelligent-ui-plus
+Copyright (c) 2026 dsh-intelligent-ui-plus contributors
+
+This product includes software developed by third parties:
+
+- OpenUI Lang / @openuidev/lang-core
+  Copyright (c) Thesys Inc.
+  Licensed under the MIT License.
+  https://github.com/thesysdev/openui
+
+- Open Intelligent UI (reference implementation and component ideas)
+  Copyright (c) Thesys Inc. and contributors
+  Licensed under the MIT License.
+  https://github.com/thesysdev/open-intelligent-ui
+
+- DeepSeek Harness plugin API packages (peer dependencies)
+  Copyright (c) DeepSeek
+  See the installed @deepseek-ai/* packages for their licenses.
+
+Third-party versions, notices and hashes are pinned in the lockfile and in
+release artifacts. If a bundled asset is added later, its license must be
+added to this file before release.

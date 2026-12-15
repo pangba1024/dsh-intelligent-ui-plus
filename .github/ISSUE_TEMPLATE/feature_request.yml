@@ -1,0 +1,30 @@
+name: Feature request
+description: Suggest a capability or a component
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What user problem should this solve?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposal
+      description: Describe the behaviour, component or profile you have in mind.
+    validations:
+      required: true
+  - type: dropdown
+    id: scope
+    attributes:
+      label: Scope
+      options:
+        - Inline UI / components
+        - Turn-tail artifact / editing
+        - Sandboxed widget
+        - Host bridge / state
+        - Docs / tooling
+    validations:
+      required: true
