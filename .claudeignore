@@ -1,0 +1,11 @@
+# Context trimming for Claude Code. Only outside a git repo does .claudeignore
+# matter; inside a git repo Claude Code reads .gitignore + .rgignore instead.
+node_modules/
+lib/
+dist/
+coverage/
+.vitest/
+*.tsbuildinfo
+*.log
+*.tgz
+.DS_Store

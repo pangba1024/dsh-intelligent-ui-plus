@@ -13,3 +13,6 @@ dist/
 # Internal design/research docs are local-only by default. Remove this line if
 # you want them versioned; the npm `files` whitelist already excludes them.
 internal-docs/
+
+# Local Claude Code settings
+.claude/
