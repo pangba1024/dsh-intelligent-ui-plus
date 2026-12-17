@@ -13,9 +13,10 @@ arguments), unless a decision record explicitly asks for it.
 ## Current milestone
 
 **M0 scaffold.** The plugin row, build, tests and release plumbing exist. Do not
-pretend `ui_render` / `/iui` exist until they are implemented. The first user-facing
-release (v0.1) is M0 + M1: inline/tail, 15 components, profile injection,
-`(messageId, widgetId)` state isolation and a basic widget.
+pretend `ui_render` / `/ui` exist until they are implemented. The first user-facing
+release (v0.1 Preview) is M0 + M1: inline/tail, 14 native components (Widget channel
+off by default), profile injection, Artifact/Revision, minimal read-only DataRef,
+state isolation and the security baseline.
 
 ## Read before changing behaviour
 
@@ -23,6 +24,7 @@ release (v0.1) is M0 + M1: inline/tail, 15 components, profile injection,
 - `internal-docs/04-plugin-design.md` — architecture and protocol.
 - `internal-docs/05-roadmap-validation.md` — milestones and acceptance.
 - `internal-docs/06-decisions-and-absorption.md` — why the design is what it is.
+- `internal-docs/08-review-absorption.md` — external review P0/P1 absorption.
 
 `internal-docs/` is local-only by default (`.gitignore`); it is not part of the npm
 package.
@@ -32,6 +34,25 @@ package.
 Local DSH source checkout and machine paths: `internal-docs/07-local-environment.md`
 (ignored by git). Use the source launcher (`pnpm dsh ...`) for debugging; do not
 assume the published CLI is the target runtime.
+
+## Search tooling
+
+Use `rg` (ripgrep, installed locally: 15.2.0) instead of `grep` for searching and
+reading content; it respects `.gitignore`, skips binaries, and supports type filters.
+Prefer it over shell `grep`/`find` combos, e.g.:
+
+```sh
+rg -n 'artifact_visible_rate' internal-docs
+rg -n --glob '*.ts' 'STATE_CONFLICT' src
+rg --files -g '*.md' internal-docs
+```
+
+`internal-docs/` is git-ignored, so repo-wide `rg` without a path skips it; pass the
+path explicitly (`rg 'STATE_CONFLICT' internal-docs`) to search it. Use `-uu` only when
+you also need to search other ignored trees (e.g. `lib/`).
+
+Fall back to `grep`/`perl` only when a GNU-grep-specific flag or non-RE2 Perl syntax
+is genuinely required.
 
 ## Commands
 
@@ -46,18 +67,29 @@ npm run pack:check
 1. **DSH Web only for v0.x.** Desktop/Remote/TUI are best-effort, not acceptance targets.
 2. **`@openuidev/lang-core` is the parser.** Do not write a new parser; add a
    `ParseGuard`/adapter around it.
-3. **15 components in v0.1.** Current list: Stack, Grid, Card, Text, Markdown, Code,
-   Table, Chart, Form, Button, Choice, Timeline, Tabs, Accordion, HtmlView.
-   `Image` and `Diff` are deferred. New components need a profile/tag and tests.
+3. **14 native components in v0.1 + Widget channel off by default.** Native list:
+   Stack, Grid, Card, Text, Markdown, Code, Table, Chart, Form, Button, Choice,
+   Timeline, Tabs, Accordion. `HtmlView` / `ui_widget` is a separate, opt-in sandbox
+   channel, not a native component. `Image` and `Diff` are deferred. New components
+   need a profile/tag and tests.
 4. **One component registry.** It generates schema, DSL signatures, validation,
    Skill docs and fixtures. Do not hand-maintain a second catalog.
-5. **Host-authoritative artifacts.** Revisions live in the Host; interaction state is
-   isolated by `(sessionId, messageId, widgetId)` and never overwritten by stale
-   stream updates.
+5. **Host-authoritative durable artifacts.** Use the four-entity model (Artifact /
+   append-only Revision / RenderInstance / Reference). `placement`/`displayMode`
+   belong to RenderInstance; chat refs are pinned `iui:art_x@rN`; Host `turnTail`
+   fallback is mandatory. `widgetId`/`nodeId` are Host-generated and persisted;
+   never derive nodeId from paths. Interaction state is isolated by
+   `(sessionId, messageId, widgetId)`, split into business/view/transient state,
+   and uses optimistic concurrency (`stateVersion`/`revisionBase`, `STATE_CONFLICT`),
+   never last-write-wins or stale stream overwrite.
 6. **Local-first.** Sorting, filtering, tabs, sliders and formulas run in the browser.
    Only explicit user actions go back to the model.
 7. **Security defaults.** Native UI is text/schema only; no model HTML/JS. Widgets use
-   opaque-origin `srcdoc` + CSP + token handshake. Outbound prompts/actions need a
+   opaque-origin `srcdoc` + `sandbox="allow-scripts"` (no `allow-forms`/`allow-same-origin`)
+   + CSP + token handshake, and are off by default. `window.iuiPlus` is the native
+   bridge; `window.openai` is only an optional alias. MCP Apps is a separate M4
+   adapter that must pass conformance before any "compatible" claim. The v0.1
+   security baseline is a release gate, not M5 work. Outbound prompts/actions need
    native confirmation outside the iframe.
 8. **No install scripts.** Do not add `prepare`/`postinstall`. `lib/` is prebuilt and
    published; `prepack` builds it, `prepublishOnly` runs typecheck + tests.

@@ -1,7 +1,7 @@
 {
   "name": "dsh-intelligent-ui-plus",
   "version": "0.1.0",
-  "description": "Generative, interactive UI for DeepSeek Harness (DSH) Web: streaming OpenUI Lang, 15 native components, local-first state and artifact editing.",
+  "description": "Generative, durable interactive UI for DeepSeek Harness (DSH) Web: streaming OpenUI Lang, 14 native components, Host-authoritative revisions and local-first state.",
   "type": "module",
   "main": "./lib/index.js",
   "exports": {
