@@ -103,6 +103,7 @@ npm run typecheck
 npm test
 npm run build          # lib/index.js (ESM host) + lib/client.js (DSH module-loader bundle)
 npm run check          # typecheck + test + build
+npm run smoke:m0       # 5 fixture pages + temporary fixture binding/fallback matrix
 npm run pack:check
 ```
 

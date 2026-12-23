@@ -1,0 +1,16 @@
+event: turn/start
+data: {"sessionId":"sess_demo","turnId":"turn_2","messageId":"msg_2"}
+
+event: tool/call
+data: {"toolCallId":"call_dup_1","name":"ui_render","args":{"program":"root = Stack([Card([Text(\"Quarterly revenue\")], \"Report\")])","placement":"inline"}}
+
+event: tool/result
+data: {"toolCallId":"call_dup_1","ok":true,"result":{"artifactId":"art_dup1","revision":1}}
+
+event: text-delta
+data: {"delta":"First reference:\n\n```iui\niui:art_dup1@r1\n```\n\nSame artifact again:\n\n```iui\niui:art_dup1@r1\n```\n"}
+
+event: turn/end
+data: {"finishReason":"stop"}
+
+data: [DONE]

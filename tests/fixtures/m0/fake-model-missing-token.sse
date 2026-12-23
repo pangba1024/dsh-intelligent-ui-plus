@@ -1,0 +1,16 @@
+event: turn/start
+data: {"sessionId":"sess_demo","turnId":"turn_3","messageId":"msg_3"}
+
+event: tool/call
+data: {"toolCallId":"call_missing_1","name":"ui_render","args":{"program":"root = Stack([Text(\"Summary is ready\")])","placement":"inline"}}
+
+event: tool/result
+data: {"toolCallId":"call_missing_1","ok":true,"result":{"artifactId":"art_miss1","revision":1}}
+
+event: text-delta
+data: {"delta":"I rendered the summary above without a token."}
+
+event: turn/end
+data: {"finishReason":"stop"}
+
+data: [DONE]

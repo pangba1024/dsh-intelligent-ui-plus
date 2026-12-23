@@ -32,6 +32,7 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
+    "smoke:m0": "node scripts/smoke-m0.mjs",
     "check": "npm run typecheck && npm run test && npm run build",
     "pack:check": "npm pack --dry-run --json",
     "prepack": "npm run build",

@@ -1,0 +1,34 @@
+event: turn/start
+data: {"sessionId":"sess_demo","turnId":"turn_1","messageId":"msg_1"}
+
+event: step/start
+data: {"index":0}
+
+event: tool/call
+data: {"toolCallId":"call_inline_1","name":"ui_render","args":{"program":"root = Stack([Text(\"Hello from fake model\", \"title\"), Markdown(\"rendered inline\")])","placement":"inline"}}
+
+event: tool/result
+data: {"toolCallId":"call_inline_1","ok":true,"result":{"artifactId":"art_inline1","revision":1}}
+
+event: step/end
+data: {"index":0}
+
+event: step/start
+data: {"index":1}
+
+event: text-delta
+data: {"delta":"Here is the card:\n\n"}
+
+event: text-delta
+data: {"delta":"```iui\niui:art_inline1@r1\n```\n"}
+
+event: assistant/message
+data: {"messageId":"msg_1","content":"Here is the card:\n\n```iui\niui:art_inline1@r1\n```\n"}
+
+event: step/end
+data: {"index":1}
+
+event: turn/end
+data: {"finishReason":"stop"}
+
+data: [DONE]

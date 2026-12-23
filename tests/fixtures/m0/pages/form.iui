@@ -1,0 +1,15 @@
+root = Stack([heading, signupForm, planChoice, actions])
+$name = ""
+$email = ""
+$guests = 2
+$ticketType = "standard"
+$plan = "standard"
+$updates = true
+heading = Text("Workshop signup", "title")
+signupForm = Form([{ name: "name", label: "Full name", type: "text", value: $name, placeholder: "Ada Lovelace", required: true }, { name: "email", label: "Email", type: "text", value: $email, placeholder: "ada@example.com", required: true }, { name: "guests", label: "Guests", type: "number", value: $guests, min: 1, max: 6, step: 1 }, { name: "ticketType", label: "Ticket type", type: "select", value: $ticketType, options: ["standard", "student", "team"] }, { name: "date", label: "Preferred date", type: "date", value: "2026-07-15", required: true }, { name: "updates", label: "Send updates", type: "checkbox", value: $updates }], "Save details")
+planChoice = Choice([planStd, planPro], { title: "Plan", name: "$plan" })
+planStd = Text("Standard — $20")
+planPro = Text("Pro — $45")
+actions = Stack([submitButton, clearButton], "horizontal")
+submitButton = Button("Submit booking", "primary", { type: "prompt", text: "Submit my workshop booking" })
+clearButton = Button("Clear name", "secondary", { type: "set", name: "$name", value: "" })

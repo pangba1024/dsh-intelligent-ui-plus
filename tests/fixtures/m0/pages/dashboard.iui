@@ -1,0 +1,13 @@
+root = Stack([heading, kpiGrid, chartCard, tableCard, actions])
+$range = "Q1"
+heading = Text("Revenue dashboard", "title")
+kpiGrid = Grid([kpiUsers, kpiRevenue, kpiGrowth], 3)
+kpiUsers = Card([Text("Active users", "caption"), Text("1,200", "subtitle")], "Users")
+kpiRevenue = Card([Text("Revenue", "caption"), Text("$48,200", "subtitle")], "Revenue")
+kpiGrowth = Card([Text("Growth", "caption"), Text("+12.4%", "subtitle")], "Growth")
+chartCard = Card([revenueChart], "Monthly revenue")
+revenueChart = Chart("bar", [{ month: "Jan", revenue: 1200 }, { month: "Feb", revenue: 1800 }, { month: "Mar", revenue: 2400 }, { month: "Apr", revenue: 2100 }], "month", ["revenue"])
+tableCard = Card([metricsTable], "Key metrics")
+metricsTable = Table(["metric", "value", "target"], [{ metric: "Users", value: 1200, target: 1000 }, { metric: "Revenue", value: 48200, target: 45000 }, { metric: "Churn", value: "2.1%", target: "3%" }])
+actions = Stack([refreshButton], "horizontal")
+refreshButton = Button("Refresh for Q2", "primary", { type: "set", name: "$range", value: "Q2" })

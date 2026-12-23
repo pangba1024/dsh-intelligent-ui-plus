@@ -1,0 +1,16 @@
+event: turn/start
+data: {"sessionId":"sess_demo","turnId":"turn_4","messageId":"msg_4"}
+
+event: tool/call
+data: {"toolCallId":"call_stale_1","name":"ui_render","args":{"program":"root = Stack([Code(\"console.log(1)\", \"ts\")])","placement":"inline"}}
+
+event: tool/result
+data: {"toolCallId":"call_stale_1","ok":true,"result":{"artifactId":"art_stale1","revision":1}}
+
+event: text-delta
+data: {"delta":"Updated snippet:\n\n```iui\niui:art_stale1@r2\n```\n"}
+
+event: turn/end
+data: {"finishReason":"stop"}
+
+data: [DONE]

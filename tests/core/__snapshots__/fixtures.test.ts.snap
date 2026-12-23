@@ -1,0 +1,1120 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`14-component fixtures > snapshots every per-component fixture 1`] = `
+{
+  "Accordion": {
+    "errors": [],
+    "ok": true,
+    "program": {
+      "kind": "catalog",
+      "nodes": [
+        {
+          "children": [
+            "n_2",
+          ],
+          "componentVersion": "1.0.0",
+          "id": "n_1",
+          "props": {},
+          "type": "Stack",
+        },
+        {
+          "componentVersion": "1.0.0",
+          "id": "n_2",
+          "props": {
+            "items": [
+              {
+                "content": "@ref:n_3",
+                "defaultOpen": true,
+                "title": "Section",
+              },
+            ],
+          },
+          "type": "Accordion",
+        },
+        {
+          "componentVersion": "1.0.0",
+          "id": "n_3",
+          "props": {
+            "content": "Accordion body",
+          },
+          "type": "Markdown",
+        },
+      ],
+      "root": "n_1",
+    },
+    "warnings": [],
+  },
+  "Button": {
+    "errors": [],
+    "ok": true,
+    "program": {
+      "kind": "catalog",
+      "nodes": [
+        {
+          "children": [
+            "n_2",
+          ],
+          "componentVersion": "1.0.0",
+          "id": "n_1",
+          "props": {},
+          "type": "Stack",
+        },
+        {
+          "componentVersion": "1.0.0",
+          "id": "n_2",
+          "props": {
+            "action": {
+              "type": "link",
+              "url": "https://example.com",
+            },
+            "label": "Open",
+            "variant": "primary",
+          },
+          "type": "Button",
+        },
+      ],
+      "root": "n_1",
+    },
+    "warnings": [],
+  },
+  "Card": {
+    "errors": [],
+    "ok": true,
+    "program": {
+      "kind": "catalog",
+      "nodes": [
+        {
+          "children": [
+            "n_2",
+          ],
+          "componentVersion": "1.0.0",
+          "id": "n_1",
+          "props": {},
+          "type": "Stack",
+        },
+        {
+          "children": [
+            "n_3",
+          ],
+          "componentVersion": "1.0.0",
+          "id": "n_2",
+          "props": {
+            "title": "Title",
+          },
+          "type": "Card",
+        },
+        {
+          "componentVersion": "1.0.0",
+          "id": "n_3",
+          "props": {
+            "text": "inside",
+          },
+          "type": "Text",
+        },
+      ],
+      "root": "n_1",
+    },
+    "warnings": [],
+  },
+  "Chart": {
+    "errors": [],
+    "ok": true,
+    "program": {
+      "kind": "catalog",
+      "nodes": [
+        {
+          "children": [
+            "n_2",
+          ],
+          "componentVersion": "1.0.0",
+          "id": "n_1",
+          "props": {},
+          "type": "Stack",
+        },
+        {
+          "componentVersion": "1.0.0",
+          "id": "n_2",
+          "props": {
+            "data": [
+              {
+                "amount": 12,
+                "month": "Jan",
+              },
+            ],
+            "kind": "bar",
+            "series": [
+              "amount",
+            ],
+            "x": "month",
+          },
+          "type": "Chart",
+        },
+      ],
+      "root": "n_1",
+    },
+    "warnings": [],
+  },
+  "Choice": {
+    "errors": [],
+    "ok": true,
+    "program": {
+      "kind": "catalog",
+      "nodes": [
+        {
+          "children": [
+            "n_2",
+          ],
+          "componentVersion": "1.0.0",
+          "id": "n_1",
+          "props": {},
+          "type": "Stack",
+        },
+        {
+          "componentVersion": "1.0.0",
+          "id": "n_2",
+          "props": {
+            "multiple": null,
+            "name": "$pick",
+            "options": [
+              "@ref:n_3",
+              "@ref:n_4",
+            ],
+            "title": "Pick",
+          },
+          "type": "Choice",
+        },
+        {
+          "componentVersion": "1.0.0",
+          "id": "n_3",
+          "props": {
+            "text": "Option A",
+          },
+          "type": "Text",
+        },
+        {
+          "componentVersion": "1.0.0",
+          "id": "n_4",
+          "props": {
+            "text": "Option B",
+          },
+          "type": "Text",
+        },
+      ],
+      "root": "n_1",
+      "state": {
+        "$pick": "",
+      },
+    },
+    "warnings": [],
+  },
+  "Code": {
+    "errors": [],
+    "ok": true,
+    "program": {
+      "kind": "catalog",
+      "nodes": [
+        {
+          "children": [
+            "n_2",
+          ],
+          "componentVersion": "1.0.0",
+          "id": "n_1",
+          "props": {},
+          "type": "Stack",
+        },
+        {
+          "componentVersion": "1.0.0",
+          "id": "n_2",
+          "props": {
+            "code": "const x = 1;",
+            "language": "ts",
+          },
+          "type": "Code",
+        },
+      ],
+      "root": "n_1",
+    },
+    "warnings": [],
+  },
+  "Form": {
+    "errors": [],
+    "ok": true,
+    "program": {
+      "kind": "catalog",
+      "nodes": [
+        {
+          "children": [
+            "n_2",
+          ],
+          "componentVersion": "1.0.0",
+          "id": "n_1",
+          "props": {},
+          "type": "Stack",
+        },
+        {
+          "componentVersion": "1.0.0",
+          "id": "n_2",
+          "props": {
+            "fields": [
+              {
+                "label": "Answer",
+                "name": "answer",
+                "type": "text",
+                "value": {
+                  "k": "state",
+                  "name": "$answer",
+                },
+              },
+            ],
+            "submitLabel": "Submit",
+          },
+          "type": "Form",
+        },
+      ],
+      "root": "n_1",
+      "state": {
+        "$answer": "",
+      },
+    },
+    "warnings": [],
+  },
+  "Grid": {
+    "errors": [],
+    "ok": true,
+    "program": {
+      "kind": "catalog",
+      "nodes": [
+        {
+          "children": [
+            "n_2",
+          ],
+          "componentVersion": "1.0.0",
+          "id": "n_1",
+          "props": {
+            "columns": 2,
+          },
+          "type": "Grid",
+        },
+        {
+          "componentVersion": "1.0.0",
+          "id": "n_2",
+          "props": {
+            "text": "cell",
+          },
+          "type": "Text",
+        },
+      ],
+      "root": "n_1",
+    },
+    "warnings": [],
+  },
+  "Markdown": {
+    "errors": [],
+    "ok": true,
+    "program": {
+      "kind": "catalog",
+      "nodes": [
+        {
+          "children": [
+            "n_2",
+          ],
+          "componentVersion": "1.0.0",
+          "id": "n_1",
+          "props": {},
+          "type": "Stack",
+        },
+        {
+          "componentVersion": "1.0.0",
+          "id": "n_2",
+          "props": {
+            "content": "**bold**",
+          },
+          "type": "Markdown",
+        },
+      ],
+      "root": "n_1",
+    },
+    "warnings": [],
+  },
+  "Stack": {
+    "errors": [],
+    "ok": true,
+    "program": {
+      "kind": "catalog",
+      "nodes": [
+        {
+          "children": [
+            "n_2",
+          ],
+          "componentVersion": "1.0.0",
+          "id": "n_1",
+          "props": {
+            "direction": "vertical",
+          },
+          "type": "Stack",
+        },
+        {
+          "componentVersion": "1.0.0",
+          "id": "n_2",
+          "props": {
+            "text": "body",
+          },
+          "type": "Text",
+        },
+      ],
+      "root": "n_1",
+    },
+    "warnings": [],
+  },
+  "Table": {
+    "errors": [],
+    "ok": true,
+    "program": {
+      "kind": "catalog",
+      "nodes": [
+        {
+          "children": [
+            "n_2",
+          ],
+          "componentVersion": "1.0.0",
+          "id": "n_1",
+          "props": {},
+          "type": "Stack",
+        },
+        {
+          "componentVersion": "1.0.0",
+          "id": "n_2",
+          "props": {
+            "columns": [
+              "metric",
+              "value",
+            ],
+            "rows": [
+              {
+                "metric": "Users",
+                "value": 1200,
+              },
+            ],
+          },
+          "type": "Table",
+        },
+      ],
+      "root": "n_1",
+    },
+    "warnings": [],
+  },
+  "Tabs": {
+    "errors": [],
+    "ok": true,
+    "program": {
+      "kind": "catalog",
+      "nodes": [
+        {
+          "children": [
+            "n_2",
+          ],
+          "componentVersion": "1.0.0",
+          "id": "n_1",
+          "props": {},
+          "type": "Stack",
+        },
+        {
+          "componentVersion": "1.0.0",
+          "id": "n_2",
+          "props": {
+            "tabs": [
+              {
+                "content": "@ref:n_3",
+                "label": "One",
+              },
+            ],
+          },
+          "type": "Tabs",
+        },
+        {
+          "componentVersion": "1.0.0",
+          "id": "n_3",
+          "props": {
+            "text": "Tab body",
+          },
+          "type": "Text",
+        },
+      ],
+      "root": "n_1",
+    },
+    "warnings": [],
+  },
+  "Text": {
+    "errors": [],
+    "ok": true,
+    "program": {
+      "kind": "catalog",
+      "nodes": [
+        {
+          "children": [
+            "n_2",
+          ],
+          "componentVersion": "1.0.0",
+          "id": "n_1",
+          "props": {},
+          "type": "Stack",
+        },
+        {
+          "componentVersion": "1.0.0",
+          "id": "n_2",
+          "props": {
+            "text": "Hello",
+            "variant": "title",
+          },
+          "type": "Text",
+        },
+      ],
+      "root": "n_1",
+    },
+    "warnings": [],
+  },
+  "Timeline": {
+    "errors": [],
+    "ok": true,
+    "program": {
+      "kind": "catalog",
+      "nodes": [
+        {
+          "children": [
+            "n_2",
+          ],
+          "componentVersion": "1.0.0",
+          "id": "n_1",
+          "props": {},
+          "type": "Stack",
+        },
+        {
+          "componentVersion": "1.0.0",
+          "id": "n_2",
+          "props": {
+            "items": [
+              {
+                "description": "Kick off",
+                "status": "done",
+                "title": "Start",
+              },
+              {
+                "status": "pending",
+                "title": "Finish",
+              },
+            ],
+          },
+          "type": "Timeline",
+        },
+      ],
+      "root": "n_1",
+    },
+    "warnings": [],
+  },
+}
+`;
+
+exports[`14-component fixtures > snapshots the combined DSL fixture using all 14 components 1`] = `
+{
+  "kind": "catalog",
+  "nodes": [
+    {
+      "children": [
+        "n_2",
+        "n_3",
+        "n_8",
+        "n_a",
+        "n_b",
+        "n_c",
+        "n_d",
+        "n_e",
+        "n_f",
+        "n_g",
+        "n_j",
+        "n_k",
+        "n_n",
+      ],
+      "componentVersion": "1.0.0",
+      "id": "n_1",
+      "props": {},
+      "type": "Stack",
+    },
+    {
+      "componentVersion": "1.0.0",
+      "id": "n_2",
+      "props": {
+        "text": "Dashboard",
+        "variant": "title",
+      },
+      "type": "Text",
+    },
+    {
+      "children": [
+        "n_4",
+        "n_6",
+      ],
+      "componentVersion": "1.0.0",
+      "id": "n_3",
+      "props": {
+        "columns": 2,
+      },
+      "type": "Grid",
+    },
+    {
+      "children": [
+        "n_5",
+      ],
+      "componentVersion": "1.0.0",
+      "id": "n_4",
+      "props": {
+        "title": "Users",
+      },
+      "type": "Card",
+    },
+    {
+      "componentVersion": "1.0.0",
+      "id": "n_5",
+      "props": {
+        "text": "Users: 1,200",
+        "variant": "caption",
+      },
+      "type": "Text",
+    },
+    {
+      "children": [
+        "n_7",
+      ],
+      "componentVersion": "1.0.0",
+      "id": "n_6",
+      "props": {
+        "title": "Revenue",
+      },
+      "type": "Card",
+    },
+    {
+      "componentVersion": "1.0.0",
+      "id": "n_7",
+      "props": {
+        "text": "Revenue: 3,400",
+        "variant": "caption",
+      },
+      "type": "Text",
+    },
+    {
+      "children": [
+        "n_9",
+      ],
+      "componentVersion": "1.0.0",
+      "id": "n_8",
+      "props": {
+        "title": "Overview",
+      },
+      "type": "Card",
+    },
+    {
+      "componentVersion": "1.0.0",
+      "id": "n_9",
+      "props": {
+        "text": "Summary",
+        "variant": "subtitle",
+      },
+      "type": "Text",
+    },
+    {
+      "componentVersion": "1.0.0",
+      "id": "n_a",
+      "props": {
+        "content": "### Details
+Body text",
+      },
+      "type": "Markdown",
+    },
+    {
+      "componentVersion": "1.0.0",
+      "id": "n_b",
+      "props": {
+        "code": "const x = 1;",
+        "language": "ts",
+      },
+      "type": "Code",
+    },
+    {
+      "componentVersion": "1.0.0",
+      "id": "n_c",
+      "props": {
+        "columns": [
+          "metric",
+          "value",
+        ],
+        "rows": [
+          {
+            "metric": "Users",
+            "value": 1200,
+          },
+        ],
+      },
+      "type": "Table",
+    },
+    {
+      "componentVersion": "1.0.0",
+      "id": "n_d",
+      "props": {
+        "data": [
+          {
+            "amount": 12,
+            "month": "Jan",
+          },
+        ],
+        "kind": "bar",
+        "series": [
+          "amount",
+        ],
+        "x": "month",
+      },
+      "type": "Chart",
+    },
+    {
+      "componentVersion": "1.0.0",
+      "id": "n_e",
+      "props": {
+        "fields": [
+          {
+            "label": "Answer",
+            "name": "answer",
+            "type": "text",
+            "value": {
+              "k": "state",
+              "name": "$answer",
+            },
+          },
+        ],
+        "submitLabel": "Submit",
+      },
+      "type": "Form",
+    },
+    {
+      "componentVersion": "1.0.0",
+      "id": "n_f",
+      "props": {
+        "action": {
+          "name": "$answer",
+          "type": "set",
+          "value": "ok",
+        },
+        "label": "Refresh",
+        "variant": "primary",
+      },
+      "type": "Button",
+    },
+    {
+      "componentVersion": "1.0.0",
+      "id": "n_g",
+      "props": {
+        "multiple": null,
+        "name": "$pick",
+        "options": [
+          "@ref:n_h",
+          "@ref:n_i",
+        ],
+        "title": "Pick",
+      },
+      "type": "Choice",
+    },
+    {
+      "componentVersion": "1.0.0",
+      "id": "n_h",
+      "props": {
+        "text": "Option A",
+      },
+      "type": "Text",
+    },
+    {
+      "componentVersion": "1.0.0",
+      "id": "n_i",
+      "props": {
+        "text": "Option B",
+      },
+      "type": "Text",
+    },
+    {
+      "componentVersion": "1.0.0",
+      "id": "n_j",
+      "props": {
+        "items": [
+          {
+            "status": "done",
+            "title": "Start",
+          },
+          {
+            "status": "pending",
+            "title": "Finish",
+          },
+        ],
+      },
+      "type": "Timeline",
+    },
+    {
+      "componentVersion": "1.0.0",
+      "id": "n_k",
+      "props": {
+        "tabs": [
+          {
+            "content": "@ref:n_l",
+            "label": "One",
+          },
+          {
+            "content": "@ref:n_m",
+            "label": "Two",
+          },
+        ],
+      },
+      "type": "Tabs",
+    },
+    {
+      "componentVersion": "1.0.0",
+      "id": "n_l",
+      "props": {
+        "text": "Tab body",
+      },
+      "type": "Text",
+    },
+    {
+      "componentVersion": "1.0.0",
+      "id": "n_m",
+      "props": {
+        "content": "Tab two",
+      },
+      "type": "Markdown",
+    },
+    {
+      "componentVersion": "1.0.0",
+      "id": "n_n",
+      "props": {
+        "items": [
+          {
+            "content": "@ref:n_o",
+            "defaultOpen": true,
+            "title": "Section",
+          },
+        ],
+      },
+      "type": "Accordion",
+    },
+    {
+      "componentVersion": "1.0.0",
+      "id": "n_o",
+      "props": {
+        "content": "Accordion body",
+      },
+      "type": "Markdown",
+    },
+  ],
+  "root": "n_1",
+  "state": {
+    "$answer": "",
+    "$pick": "",
+  },
+}
+`;
+
+exports[`14-component fixtures > snapshots the named JSON fixture using all 14 components 1`] = `
+{
+  "kind": "catalog",
+  "nodes": [
+    {
+      "children": [
+        "n_2",
+        "n_3",
+        "n_8",
+        "n_a",
+        "n_b",
+        "n_c",
+        "n_d",
+        "n_e",
+        "n_f",
+        "n_g",
+        "n_j",
+        "n_k",
+        "n_n",
+      ],
+      "componentVersion": "1.0.0",
+      "id": "n_1",
+      "props": {},
+      "type": "Stack",
+    },
+    {
+      "componentVersion": "1.0.0",
+      "id": "n_2",
+      "props": {
+        "text": "Dashboard",
+        "variant": "title",
+      },
+      "type": "Text",
+    },
+    {
+      "children": [
+        "n_4",
+        "n_6",
+      ],
+      "componentVersion": "1.0.0",
+      "id": "n_3",
+      "props": {
+        "columns": 2,
+      },
+      "type": "Grid",
+    },
+    {
+      "children": [
+        "n_5",
+      ],
+      "componentVersion": "1.0.0",
+      "id": "n_4",
+      "props": {
+        "title": "Users",
+      },
+      "type": "Card",
+    },
+    {
+      "componentVersion": "1.0.0",
+      "id": "n_5",
+      "props": {
+        "text": "Users: 1,200",
+        "variant": "caption",
+      },
+      "type": "Text",
+    },
+    {
+      "children": [
+        "n_7",
+      ],
+      "componentVersion": "1.0.0",
+      "id": "n_6",
+      "props": {
+        "title": "Revenue",
+      },
+      "type": "Card",
+    },
+    {
+      "componentVersion": "1.0.0",
+      "id": "n_7",
+      "props": {
+        "text": "Revenue: 3,400",
+        "variant": "caption",
+      },
+      "type": "Text",
+    },
+    {
+      "children": [
+        "n_9",
+      ],
+      "componentVersion": "1.0.0",
+      "id": "n_8",
+      "props": {
+        "title": "Overview",
+      },
+      "type": "Card",
+    },
+    {
+      "componentVersion": "1.0.0",
+      "id": "n_9",
+      "props": {
+        "text": "Summary",
+        "variant": "subtitle",
+      },
+      "type": "Text",
+    },
+    {
+      "componentVersion": "1.0.0",
+      "id": "n_a",
+      "props": {
+        "content": "### Details
+Body text",
+      },
+      "type": "Markdown",
+    },
+    {
+      "componentVersion": "1.0.0",
+      "id": "n_b",
+      "props": {
+        "code": "const x = 1;",
+        "language": "ts",
+      },
+      "type": "Code",
+    },
+    {
+      "componentVersion": "1.0.0",
+      "id": "n_c",
+      "props": {
+        "columns": [
+          "metric",
+          "value",
+        ],
+        "rows": [
+          {
+            "metric": "Users",
+            "value": 1200,
+          },
+        ],
+      },
+      "type": "Table",
+    },
+    {
+      "componentVersion": "1.0.0",
+      "id": "n_d",
+      "props": {
+        "data": [
+          {
+            "amount": 12,
+            "month": "Jan",
+          },
+        ],
+        "kind": "bar",
+        "series": [
+          "amount",
+        ],
+        "x": "month",
+      },
+      "type": "Chart",
+    },
+    {
+      "componentVersion": "1.0.0",
+      "id": "n_e",
+      "props": {
+        "fields": [
+          {
+            "label": "Answer",
+            "name": "answer",
+            "type": "text",
+            "value": {
+              "k": "state",
+              "name": "$answer",
+            },
+          },
+        ],
+        "submitLabel": "Submit",
+      },
+      "type": "Form",
+    },
+    {
+      "componentVersion": "1.0.0",
+      "id": "n_f",
+      "props": {
+        "action": {
+          "name": "$answer",
+          "type": "set",
+          "value": "ok",
+        },
+        "label": "Refresh",
+        "variant": "primary",
+      },
+      "type": "Button",
+    },
+    {
+      "componentVersion": "1.0.0",
+      "id": "n_g",
+      "props": {
+        "name": "$pick",
+        "options": [
+          "n_h",
+          "n_i",
+        ],
+        "title": "Pick",
+      },
+      "type": "Choice",
+    },
+    {
+      "componentVersion": "1.0.0",
+      "id": "n_h",
+      "props": {
+        "text": "Option A",
+      },
+      "type": "Text",
+    },
+    {
+      "componentVersion": "1.0.0",
+      "id": "n_i",
+      "props": {
+        "text": "Option B",
+      },
+      "type": "Text",
+    },
+    {
+      "componentVersion": "1.0.0",
+      "id": "n_j",
+      "props": {
+        "items": [
+          {
+            "status": "done",
+            "title": "Start",
+          },
+          {
+            "status": "pending",
+            "title": "Finish",
+          },
+        ],
+      },
+      "type": "Timeline",
+    },
+    {
+      "componentVersion": "1.0.0",
+      "id": "n_k",
+      "props": {
+        "tabs": [
+          {
+            "content": "n_l",
+            "label": "One",
+          },
+          {
+            "content": "@ref:n_m",
+            "label": "Two",
+          },
+        ],
+      },
+      "type": "Tabs",
+    },
+    {
+      "componentVersion": "1.0.0",
+      "id": "n_l",
+      "props": {
+        "text": "Tab body",
+      },
+      "type": "Text",
+    },
+    {
+      "componentVersion": "1.0.0",
+      "id": "n_m",
+      "props": {
+        "content": "Tab two",
+      },
+      "type": "Markdown",
+    },
+    {
+      "componentVersion": "1.0.0",
+      "id": "n_n",
+      "props": {
+        "items": [
+          {
+            "content": "n_o",
+            "defaultOpen": true,
+            "title": "Section",
+          },
+        ],
+      },
+      "type": "Accordion",
+    },
+    {
+      "componentVersion": "1.0.0",
+      "id": "n_o",
+      "props": {
+        "content": "Accordion body",
+      },
+      "type": "Markdown",
+    },
+  ],
+  "root": "n_1",
+  "state": {
+    "$answer": "",
+    "$pick": "",
+  },
+}
+`;

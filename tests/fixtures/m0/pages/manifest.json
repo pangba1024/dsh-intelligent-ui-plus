@@ -1,0 +1,56 @@
+{
+  "version": 1,
+  "pages": [
+    {
+      "id": "explain-diagram",
+      "title": "How an inline artifact is resolved",
+      "kind": "catalog",
+      "profile": "explain",
+      "placement": "inline",
+      "file": "explain-diagram.iui",
+      "artifactId": "art_explainpage",
+      "token": "fence"
+    },
+    {
+      "id": "dashboard",
+      "title": "Revenue dashboard",
+      "kind": "catalog",
+      "profile": "data",
+      "placement": "tail",
+      "file": "dashboard.iui",
+      "artifactId": "art_dashpage",
+      "token": "hint"
+    },
+    {
+      "id": "itinerary",
+      "title": "Kyoto in three days",
+      "kind": "catalog",
+      "profile": "explain",
+      "placement": "tail",
+      "file": "itinerary.iui",
+      "artifactId": "art_trippage",
+      "token": "none"
+    },
+    {
+      "id": "form",
+      "title": "Workshop signup",
+      "kind": "catalog",
+      "profile": "form",
+      "placement": "tail",
+      "file": "form.iui",
+      "artifactId": "art_formpage",
+      "token": "hint"
+    },
+    {
+      "id": "scene-3d",
+      "title": "Rotating crystal lattice",
+      "kind": "widget",
+      "profile": "widget",
+      "placement": "tail",
+      "file": "scene-3d.widget.json",
+      "artifactId": "art_scene3dpage",
+      "token": "none",
+      "requiresEnableWidget": true
+    }
+  ]
+}
