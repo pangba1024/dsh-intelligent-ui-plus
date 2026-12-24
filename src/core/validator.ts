@@ -25,7 +25,8 @@ import type { ComponentSpec, JsonSchema } from './registry-types';
 import { componentByName } from './registry';
 import { isPlainObject, typeNameOf } from './canonical';
 import type { CompiledNode, CompileResult } from './compiler';
-import { DYNAMIC_CHILD_TYPE, REF_PREFIX, TEMPLATE_SOURCE_KEY, isRefMarker } from './compiler';
+import { DYNAMIC_CHILD_TYPE, TEMPLATE_SOURCE_KEY } from './compiler';
+import { REF_PREFIX, isRefMarker } from './ref';
 import {
   exprMaxText, exprRefs, exprSize, exprToSource, normalizeExpr, setTemplateNodeParser, type Expr, type ExprIssue,
 } from './expr';

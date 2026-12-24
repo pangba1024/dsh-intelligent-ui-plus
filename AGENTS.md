@@ -12,11 +12,15 @@ arguments), unless a decision record explicitly asks for it.
 
 ## Current milestone
 
-**M0 scaffold.** The plugin row, build, tests and release plumbing exist. Do not
-pretend `ui_render` / `/ui` exist until they are implemented. The first user-facing
-release (v0.1 Preview) is M0 + M1: inline/tail, 14 native components (Widget channel
-off by default), profile injection, Artifact/Revision, minimal read-only DataRef,
-state isolation and the security baseline.
+**M1 Preview (v0.1) implementation.** `ui_render`, `/ui [on|off|status]`, the 14
+native components, inline `iui` fences + turn-tail fallback, durable SQLite
+Artifact/Revision storage, optimistic state, minimal read-only DataRef, native
+confirmation, security baseline and evaluation harness are implemented and tested.
+Live DSH Web verification and the real `deepseek-flash` acceptance run are still
+pending and must be recorded truthfully. `ui_widget` and `ui_edit` are **not**
+implemented or registered; the Widget channel code path stays off by default and no
+widget iframe is created. Do not claim a capability beyond what is implemented and
+tested.
 
 ## Read before changing behaviour
 
@@ -58,7 +62,9 @@ is genuinely required.
 
 ```sh
 npm install
-npm run check          # typecheck + tests + build
+npm run check          # typecheck + tests + build + client bundle budget
+npm run smoke:m0
+npm run eval:m1        # deterministic 40-case x3 evaluation
 npm run pack:check
 ```
 

@@ -56,6 +56,13 @@ export interface FenceContext {
   readonly instanceKey?: string;
   /** 0-based order of the fence within the message (diagnostics only). */
   readonly fenceIndex?: number;
+  /**
+   * DSH's `iui` fence slot receives the session id but no messageId/toolCallId.
+   * When true and no messageId/instanceKey is available, resolve the token
+   * against primary instances of the same session (newest match wins). The
+   * default (`false`) keeps the M0 `missing-instance-key` fail-closed rule.
+   */
+  readonly sessionWide?: boolean;
 }
 
 export interface RenderMount {
@@ -346,18 +353,20 @@ export class RenderBindingEngine {
       return { kind: 'invalid-token', token: null, raw, reason: 'malformed-token' };
     }
     const key = ctx.messageId ? messageInstanceKey(ctx.sessionId, ctx.messageId) : ctx.instanceKey;
-    if (!key) {
+    if (!key && !ctx.sessionWide) {
       this.recordInvalid(ctx, raw, 'missing-instance-key');
       return { kind: 'invalid-token', token, raw, reason: 'missing-instance-key' };
     }
     const matches = this.state.instances.filter(instance =>
       instance.instanceRole === 'primary'
       && instance.sessionId === ctx.sessionId
-      && instance.instanceKey === key
+      && (key ? instance.instanceKey === key : true)
       && instance.artifactId === token.artifactId
       && (token.revision === null || instance.revision === token.revision),
     );
-    const instance = matches[0];
+    // Session-wide fence resolution (real DSH slot has no message identity):
+    // prefer the newest matching primary instance in this session.
+    const instance = key ? matches[0] : [...matches].sort((a, b) => b.createdAt - a.createdAt)[0];
     if (!instance) {
       this.recordInvalid(ctx, raw, 'no-matching-instance');
       return { kind: 'invalid-token', token, raw, reason: 'no-matching-instance' };

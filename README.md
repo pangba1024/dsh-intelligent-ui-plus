@@ -1,41 +1,55 @@
 # dsh-intelligent-ui-plus
 
-Generative, interactive UI for **DeepSeek Harness (DSH) Web** — answers can contain
-inline, interactive artifacts instead of only static Markdown.
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](https://github.com/the-shop/mitnc/blob/main/LICENSE)
 
-> **Status: M0 scaffold.** The plugin row, TypeScript build, tests and release
-> plumbing are in place. The first user-facing UI lands in **v0.1 Preview (M0+M1)**:
-> inline/tail artifacts, 14 native components (Widget channel off by default),
-> Host-authoritative revisions, minimal read-only DataRef and the security baseline.
-> Until then this package only loads and exposes its configuration schema.
+Generative, durable interactive UI for **DeepSeek Harness (DSH) Web** — answers can
+contain inline interactive artifacts and turn-tail dashboards, forms and diagrams
+instead of only static Markdown.
 
-## What it will do
+> **Status: v0.1 Preview (M1 implementation).** `ui_render`, the 14 native components,
+> inline `iui` blocks, turn-tail fallback, `/ui`, durable SQLite artifacts/revisions,
+> local-first state with optimistic concurrency, read-only DataRefs, native confirmation
+> and the security/accessibility baseline are implemented and covered by the test suite.
+> The Widget channel stays **off by default** (`ui_widget` is not registered or exposed).
+> Live DSH Web verification against a running host and the real `deepseek-flash`
+> acceptance run are still pending; see [Quick start](docs/quick-start.md) and
+> [Usage guide](docs/usage.md).
 
-- **Inline UI**: an explanation can contain a compact, interactive `iui` block in
-  the middle of the prose.
-- **Turn-tail artifacts**: standalone pages, dashboards and forms arrive at the end
-  of a turn and can be edited, revised and exported.
-- **Local-first**: filters, tabs, sliders and formulas run in the browser without
-  a model round trip.
+## What it does
+
+- **Inline UI**: an explanation can contain a compact, interactive `iui` block in the
+  middle of the prose.
+- **Turn-tail artifacts**: standalone tables, charts, forms and dashboards arrive at the
+  end of a turn (and are also the fallback when an inline reference is missing or wrong).
+- **14 native components**: Stack, Grid, Card, Text, Markdown, Code, Table, Chart, Form,
+  Button, Choice, Timeline, Tabs, Accordion. Model HTML/JS/CSS is never executed in
+  native UI.
+- **Local-first**: filters, sorting, tabs, accordions, sliders and form edits run in the
+  browser without a model round trip.
 - **Host authoritative**: artifacts are durable (Artifact / append-only Revision /
-  RenderInstance / pinned reference); interaction state is isolated per
-  `(messageId, widgetId)`, with business/view/transient state separated and
-  optimistic concurrency (`STATE_CONFLICT`) instead of last-write-wins.
+  RenderInstance / pinned reference in SQLite); interaction state is isolated per
+  session/message/widget, with business/view/transient state separated and optimistic
+  concurrency (`STATE_CONFLICT`) instead of last-write-wins.
 - **Resilient inline references**: history references are pinned
   (`iui:art_7f3a@rN`); if the model omits or mistypes the token, Host `turnTail`
-  fallback still makes the artifact visible.
-- **Standards-aware, not overclaiming**: a distinct M4 MCP Apps adapter targets
-  conformance; AG-UI-style event semantics are internal only. Widgets use an
-  isolated, opt-in sandbox channel (`window.iuiPlus` is the native bridge;
-  `window.openai` is only an optional alias).
+  fallback still makes the artifact visible without editing the model's text.
+- **Confirmation before outbound actions**: prompts to the model require a native
+  confirmation dialog outside any artifact; links are `https://` only.
+- **Read-only DataRefs**: structured tool results from an explicit Host allowlist can
+  populate tables/charts; metadata, credentials and cross-session data are excluded.
+- **Widget channel off in v0.1**: the sandbox/srcdoc/CSP/token code path exists for
+  future work and is tested, but models and clients never expose or create widget
+  iframes in this release.
 
 First release targets **DSH Web only** and **`deepseek-flash` / DeepSeek V4.1 Flash**.
-Other models and hosts are best-effort.
+Other hosts and models are best-effort. Not yet included: `ui_edit`, fork/templates,
+full export pipelines, PiP, `Image`/`Diff`, MCP Apps compatibility.
 
 ## Requirements
 
-- DeepSeek Harness **0.3.0-rc.2+** (the local source checkout is `0.3.0-rc.2`;
-  the `iui` fence slot requires a Web client with `conversation.chat.markdown.fence`).
+- DeepSeek Harness **0.3.0-rc.2+** (the local source checkout is `0.3.0-rc.2`; the Web
+  client provides the `conversation.chat.markdown.fence` and
+  `conversation.chat.turnTail` slots).
 - Node.js **`^24.22.3 || >=26.13.1`** (matches DSH 0.3).
 - pnpm for `dsh plugin` (DSH installs plugins with pnpm).
 
@@ -44,7 +58,7 @@ Other models and hosts are best-effort.
 ```sh
 cd /path/to/dsh-intelligent-ui-plus
 npm install
-npm run check          # typecheck + tests + build
+npm run check          # typecheck + tests + build + client bundle budget
 dsh plugin --profile web add .
 dsh web
 ```
@@ -73,28 +87,40 @@ pnpm dsh web
 
 `pnpm dsh` runs the source launcher and uses the built artifacts. Rebuild this
 plugin (`npm run build` / `npm run check`) after each change, then restart or
-reload the DSH Web profile. The machine-specific checkout path and version live in
+reload the DSH Web profile. For isolated verification, point `DSH_HOME` at a
+temporary directory so your daily DSH profile and data are not touched. The
+machine-specific checkout path and version live in
 `internal-docs/07-local-environment.md` (not published).
 
-## Usage (target, M1+)
-
-Once M1 is available:
+## Usage (v0.1 Preview)
 
 ```text
-/ui on
-Explain how the request lifecycle works, with an interactive diagram.
-Plan a two-day Shanghai trip that I can check off and adjust.
+/ui status
+Explain how the request lifecycle works, with an interactive timeline.
+Build a workshop sign-up form to show at the end of the turn.
+Plot monthly revenue as a line chart.
+/ui off
 ```
 
-Until M1, `/ui` is not registered. This scaffold intentionally has no fake UI.
+`/ui` reports whether rendering is on for the session; `/ui off` stops new artifacts
+while keeping existing ones visible; `/ui on` re-enables it when globally enabled.
+Models decide when to call `ui_render`; ask explicitly for a UI if a response stays
+plain text. Widgets/HTML/3D/image requests fall back to text in v0.1.
+
+See the [Quick start](docs/quick-start.md) for installation, configuration keys and
+troubleshooting, and the [Usage guide](docs/usage.md) for components, state,
+confirmation, DataRefs, accessibility and security defaults.
 
 ## Documentation
 
-- End-user Quick start and usage guide: **v0.1 (M1)**, English first; final polish
-  in M5; Chinese translation after feature freeze.
+- [Quick start](docs/quick-start.md) — install, configure and try the plugin.
+- [Usage guide](docs/usage.md) — components, interactions, state, confirmation and limits.
+- [ARCHITECTURE.md](ARCHITECTURE.md) — short working contract for the codebase.
+- [CHANGELOG.md](CHANGELOG.md) — release history.
 - Internal research/design docs live in `internal-docs/`. They are **not** part of
-  the npm package and are ignored by git by default (remove that rule if you want
-  them versioned). Start with `internal-docs/README.md`.
+  the npm package and are ignored by git by default. Start with
+  `internal-docs/README.md`. End-user docs are written in English first; Chinese
+  translation follows feature freeze.
 
 ## Development
 
@@ -102,27 +128,42 @@ Until M1, `/ui` is not registered. This scaffold intentionally has no fake UI.
 npm run typecheck
 npm test
 npm run build          # lib/index.js (ESM host) + lib/client.js (DSH module-loader bundle)
-npm run check          # typecheck + test + build
+npm run check          # typecheck + test + build + check:bundle
+npm run check:bundle   # client gzip budget (250 KB)
 npm run smoke:m0       # 5 fixture pages + temporary fixture binding/fallback matrix
+npm run eval:m1        # deterministic 40-case x3 evaluation (A/B/C/E, no network)
+npm run eval:real      # real deepseek-flash 40-case x3 (needs DEEPSEEK_API_KEY)
+npm run smoke:m1       # real deepseek-flash 12-case smoke (needs DEEPSEEK_API_KEY)
 npm run pack:check
 ```
+
+Evaluation commands write transcripts/reports to `coverage/eval/` (gitignored) and support
+offline rescoring with `node scripts/eval-m1.mjs --rescore <transcript.json>`.
+`DEEPSEEK_API_KEY` is read only from the environment; when it is absent, the real-model
+stage prints `[NOT EXECUTED]` and exits non-zero instead of fabricating results.
 
 Layout:
 
 ```text
 src/index.ts            Host plugin entry (ESM)
 src/client/index.ts     Browser plugin entry (bundled for DSH Web)
-src/shared/             Host/client shared constants and types
+src/shared/             Host/client shared constants, types, tokens
+src/core/               parser adapter/ParseGuard, compiler, validator, profiles, registry
+src/components/         14 native component manifests + React renderer/view-model
+src/bridge/             Host service, SQLite stores, DataRefs, routes, ui_render tool
+src/sandbox/            default-off Widget channel: CSP, srcdoc, protocol, iframe mount
 scripts/build.mjs       esbuild build
+scripts/eval/           M1 evaluation cases, harness, DeepSeek adapter, CLI
+docs/                   published Quick start and usage guide
 tests/                  Vitest tests
 internal-docs/          Research and design docs (not published)
 ```
 
 ## Release policy
 
-- **v0.1 Preview (first release)**: M0+M1, inline/tail + 14 native components +
-  Widget off by default + profile + Artifact/Revision + minimal read-only DataRef +
-  state isolation + security baseline.
+- **v0.1 Preview (first release)**: M0+M1 — inline/tail + 14 native components +
+  Widget off by default + profiles + Artifact/Revision + minimal read-only DataRef +
+  state isolation + security/accessibility baseline.
 - **v0.2**: M2 editing/versioning → M3 data/actions/display.
 - **v0.3**: M4 interop/adapter/SDK → M5 deep hardening.
 - Distribution: **npm + GitHub only** (no plugin marketplace).

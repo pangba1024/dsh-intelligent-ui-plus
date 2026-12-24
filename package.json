@@ -12,6 +12,7 @@
   },
   "files": [
     "lib",
+    "docs",
     "cordis.patch.yml",
     "README.md",
     "CHANGELOG.md",
@@ -33,7 +34,11 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "smoke:m0": "node scripts/smoke-m0.mjs",
-    "check": "npm run typecheck && npm run test && npm run build",
+    "eval:m1": "node scripts/eval-m1.mjs --stage mock --repeat 3",
+    "eval:real": "node scripts/eval-m1.mjs --stage api --repeat 3",
+    "smoke:m1": "node scripts/eval-m1.mjs --stage api --smoke --repeat 1",
+    "check:bundle": "node scripts/bundle-budget.mjs",
+    "check": "npm run typecheck && npm run test && npm run build && npm run check:bundle",
     "pack:check": "npm pack --dry-run --json",
     "prepack": "npm run build",
     "prepublishOnly": "npm run typecheck && npm run test"
@@ -47,7 +52,7 @@
     "openui"
   ],
   "author": "dsh-intelligent-ui-plus contributors",
-  "license": "MIT",
+  "license": "SEE LICENSE IN LICENSE",
   "publishConfig": {
     "access": "public"
   },

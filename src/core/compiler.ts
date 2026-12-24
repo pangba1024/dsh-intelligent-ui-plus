@@ -37,8 +37,8 @@ import { LIMITS } from './limits';
 export const TEMPLATE_SOURCE_KEY = '__iuiTemplateSource';
 
 /** A child slot that refers to a statement/node name (resolved by the validator; `@ref:` prefix). */
-export const REF_PREFIX = '@ref:';
-export const isRefMarker = (value: string): boolean => value.startsWith(REF_PREFIX);
+export { REF_PREFIX, isRefMarker } from './ref';
+import { REF_PREFIX } from './ref';
 
 /** Child node type for a dynamic child expression (e.g. `@Each(rows, "r", @Text(r.a))`). */
 export const DYNAMIC_CHILD_TYPE = '__dynamic__';

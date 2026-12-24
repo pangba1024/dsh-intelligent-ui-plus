@@ -97,7 +97,7 @@ bundle). Own code lives in strict layers under `src/`:
 ## Working and verification habits
 
 - Make small, types-first changes. After edits run `npm run check` (typecheck + tests +
-  build); run `npm run pack:check` when the published surface changes. Fix the type or
+  build + client bundle budget); run `npm run pack:check` when the published surface changes. Fix the type or
   test error before moving on.
 - Do not rewrite an existing module wholesale or introduce heavy dependencies without
   explaining why first.
@@ -111,9 +111,10 @@ bundle). Own code lives in strict layers under `src/`:
 - English docs first (user-facing Quick start/usage); Chinese translation only after
   feature freeze. Update `CHANGELOG.md` and the relevant `internal-docs/` record when
   behaviour or scope changes.
-- Do not claim `ui_render` / `ui_widget` / `ui_edit` / `/ui` exist before they are
-  implemented; the current milestone is **M0 scaffold** (first release v0.1 Preview =
-  M0 + M1).
+- `ui_render` and `/ui [on|off|status]` are implemented and tested in **M1 Preview**;
+  do not claim `ui_widget` / `ui_edit` exist (they are not implemented/registered and
+  widgets stay off in v0.1). Live DSH Web verification and real-model acceptance are
+  tracked in the M1 plan and must be reported truthfully.
 - DSH Web only for v0.x; Desktop/Remote/TUI are best-effort. Do not add marketplace
   release machinery (npm + GitHub only).
 - Use `rg` (not shell grep/find) to search; pass `internal-docs` explicitly since it is
