@@ -536,16 +536,16 @@ describe('IuiService bridge intents', () => {
     return { service, rendered, calls };
   }
 
-  it('requires confirmed native acknowledgement and dispatches prompt.send through the Host callback', () => {
+  it('requires confirmed native acknowledgement and dispatches prompt.send through the Host callback', async () => {
     const { service, rendered, calls } = setup();
-    const unconfirmed = service.submitIntent({
+    const unconfirmed = await service.submitIntent({
       sessionId: 's1', artifactId: rendered.artifactId, widgetId: rendered.widgetId, kind: 'prompt.send', text: 'Hello',
     });
     expect(unconfirmed.ok).toBe(false);
     expect(unconfirmed.error?.code).toBe('DENIED');
     expect(calls).toHaveLength(0);
 
-    const sent = service.submitIntent({
+    const sent = await service.submitIntent({
       sessionId: 's1', artifactId: rendered.artifactId, widgetId: rendered.widgetId, kind: 'prompt.send', text: '  Hello model  ', confirmed: true,
     });
     expect(sent).toEqual({ ok: true, status: 'dispatched' });
@@ -555,36 +555,63 @@ describe('IuiService bridge intents', () => {
     }]);
 
     // wrong session or widget is denied
-    const cross = service.submitIntent({
+    const cross = await service.submitIntent({
       sessionId: 's2', artifactId: rendered.artifactId, widgetId: rendered.widgetId, kind: 'prompt.send', text: 'Hi', confirmed: true,
     });
     expect(cross.ok).toBe(false);
     expect(cross.error?.code).toBe('DENIED');
   });
 
-  it('validates intent kind, text, action ids, length and rate limits', () => {
+  it('validates intent kind, text, action ids, length and rate limits', async () => {
     const { service, rendered, calls } = setup();
     const base = { sessionId: 's1', artifactId: rendered.artifactId, widgetId: rendered.widgetId, confirmed: true };
-    expect(service.submitIntent({ ...base, kind: 'display.request', displayMode: 'fullscreen' }).error?.code).toBe('METHOD_NOT_ALLOWED');
-    expect(service.submitIntent({ ...base, kind: 'prompt.send', text: '   ' }).error?.code).toBe('INVALID_INPUT');
-    expect(service.submitIntent({ ...base, kind: 'prompt.send', text: 'x'.repeat(21) }).error?.code).toBe('LIMIT_EXCEEDED');
-    expect(service.submitIntent({ ...base, kind: 'action.invoke', actionId: 'bad id!' }).error?.code).toBe('ACTION_UNKNOWN');
-    expect(service.submitIntent({ ...base, kind: 'action.invoke', actionId: 'submit' })).toEqual({ ok: true, status: 'dispatched' });
+    expect((await service.submitIntent({ ...base, kind: 'display.request', displayMode: 'fullscreen' })).error?.code).toBe('METHOD_NOT_ALLOWED');
+    expect((await service.submitIntent({ ...base, kind: 'prompt.send', text: '   ' })).error?.code).toBe('INVALID_INPUT');
+    expect((await service.submitIntent({ ...base, kind: 'prompt.send', text: 'x'.repeat(21) })).error?.code).toBe('LIMIT_EXCEEDED');
+    expect((await service.submitIntent({ ...base, kind: 'action.invoke', actionId: 'bad id!' })).error?.code).toBe('ACTION_UNKNOWN');
+    expect(await service.submitIntent({ ...base, kind: 'action.invoke', actionId: 'submit' })).toEqual({ ok: true, status: 'dispatched' });
     expect(calls[0]!.text).toBe('Run action "submit"');
-    expect(service.submitIntent({ ...base, kind: 'prompt.send', text: 'Second' })).toEqual({ ok: true, status: 'dispatched' });
-    const limited = service.submitIntent({ ...base, kind: 'prompt.send', text: 'Third' });
+    expect(await service.submitIntent({ ...base, kind: 'prompt.send', text: 'Second' })).toEqual({ ok: true, status: 'dispatched' });
+    const limited = await service.submitIntent({ ...base, kind: 'prompt.send', text: 'Third' });
     expect(limited.ok).toBe(false);
     expect(limited.error?.code).toBe('LIMIT_EXCEEDED');
   });
 
-  it('fails with TARGET_STALE when no live agent can receive the prompt', () => {
+  it('fails with TARGET_STALE when no live agent can receive the prompt', async () => {
     const service = makeService();
     const rendered = okRender(render(service, 's1', { program: tableDsl(), profile: 'data' }, { toolCallId: 'i1' }));
-    const failed = service.submitIntent({
+    const failed = await service.submitIntent({
       sessionId: 's1', artifactId: rendered.artifactId, widgetId: rendered.widgetId,
       kind: 'prompt.send', text: 'Hello', confirmed: true,
     });
     expect(failed.ok).toBe(false);
+    expect(failed.error?.code).toBe('TARGET_STALE');
+  });
+
+  it('awaits asynchronous dispatch (cold-session resume) and maps false or rejection to TARGET_STALE', async () => {
+    const calls: string[] = [];
+    const service = makeService({
+      dispatchPrompt: async (sessionId, text) => {
+        calls.push(`${sessionId}:${text}`);
+        await Promise.resolve();
+        return text !== 'reject';
+      },
+    });
+    const rendered = okRender(render(service, 's1', { program: tableDsl(), profile: 'data' }, { toolCallId: 'i1' }));
+    const base = { sessionId: 's1', artifactId: rendered.artifactId, widgetId: rendered.widgetId, kind: 'prompt.send' as const, confirmed: true };
+    expect(await service.submitIntent({ ...base, text: 'Resume cold' })).toEqual({ ok: true, status: 'dispatched' });
+    const rejected = await service.submitIntent({ ...base, text: 'reject' });
+    expect(rejected).toEqual({ ok: false, error: { code: 'TARGET_STALE', message: 'no live agent is available to receive this prompt' } });
+    expect(calls).toEqual(['s1:Resume cold', 's1:reject']);
+
+    const throwing = makeService({
+      dispatchPrompt: async () => { throw new Error('resume failed'); },
+    });
+    const second = okRender(render(throwing, 's1', { program: tableDsl(), profile: 'data' }, { toolCallId: 'i2' }));
+    const failed = await throwing.submitIntent({
+      sessionId: 's1', artifactId: second.artifactId, widgetId: second.widgetId,
+      kind: 'prompt.send', text: 'Hello', confirmed: true,
+    });
     expect(failed.error?.code).toBe('TARGET_STALE');
   });
 });

@@ -255,7 +255,7 @@ function literalValue(node: { k: string; [key: string]: unknown }): unknown {
 }
 
 /** Convert a raw prop value (lang-core materialized AST or JSON value) into the IR form. */
-function convertProp(ctx: Ctx, raw: unknown, schema: JsonSchema, depth = 0, propRefs?: PropRef[]): unknown {
+function convertProp(ctx: Ctx, raw: unknown, schema: JsonSchema, depth = 0, propRefs?: PropRef[], component?: string): unknown {
   if (raw === undefined) return undefined;
   if (raw === null) return null;
   if (depth > MAX_PROPS_DEPTH) {
@@ -266,6 +266,13 @@ function convertProp(ctx: Ctx, raw: unknown, schema: JsonSchema, depth = 0, prop
     // Component reference in a nested ref slot (Tabs tabs[].content, Accordion
     // items[].content, Choice options[]): record it in propRefs and keep a
     // `@ref:` marker in the prop value so the IR shape stays a string.
+    const addSynthetic = (type: 'Text' | 'Markdown', value: string): string => {
+      const id = nextNodeId(ctx);
+      ctx.nodes.set(id, { id, type, props: type === 'Text' ? { text: value } : { content: value } });
+      propRefs?.push({ value: id, element: true });
+      markNormalized(ctx, 'TYPE_MISMATCH', `${component ?? 'component'}.props`, `plain string in a component reference slot to a ${type} node`);
+      return REF_PREFIX + id;
+    };
     const convertRef = (item: unknown): unknown => {
       if (isElement(item)) {
         const id = compileElement(ctx, item, '');
@@ -289,14 +296,23 @@ function convertProp(ctx: Ctx, raw: unknown, schema: JsonSchema, depth = 0, prop
           propRefs?.push({ value: id, element: true });
           return REF_PREFIX + id;
         }
+        // Option objects such as `{ label: "A", value: "a" }` in Choice.
+        const label = typeof record.label === 'string' ? record.label
+          : typeof record.text === 'string' ? record.text
+            : typeof record.content === 'string' ? record.content
+              : undefined;
+        if (label !== undefined) return addSynthetic(component === 'Choice' ? 'Text' : 'Markdown', label);
         return item;
       }
       if (typeof item === 'string') {
         // A bare statement-ref string from lang-core (e.g. `Choice([O1])`
         // inside an object/array held loosely by lang-core) or an intra-literal
         // field like `Tabs.tabs[].label` that happens to fall under a ref slot.
+        // Choice option strings are display labels unless they name a known
+        // node in a named JSON tree (`"optA"`).
         const bare = item.startsWith(REF_PREFIX) ? item.slice(REF_PREFIX.length) : item;
-        if (looksLikeNodeRef(bare)) {
+        const refLike = looksLikeNodeRef(bare) && (component !== 'Choice' || ctx.namedHas?.(bare) === true);
+        if (refLike) {
           const resolved = ctx.namedRef?.(bare);
           if (resolved) {
             propRefs?.push({ value: resolved, element: true });
@@ -305,8 +321,11 @@ function convertProp(ctx: Ctx, raw: unknown, schema: JsonSchema, depth = 0, prop
           propRefs?.push({ value: bare });
           return REF_PREFIX + bare;
         }
-        // Not a reference shape: keep the literal, the validator checks it.
-        return item;
+        // A plain string where a component reference is expected: Choice
+        // option labels become Text nodes, Tabs/Accordion content becomes a
+        // Markdown node. Empty strings stay literals for the validator.
+        if (item.startsWith(REF_PREFIX) || item.trim().length === 0) return item;
+        return addSynthetic(component === 'Choice' ? 'Text' : 'Markdown', item);
       }
       return item;
     };
@@ -340,7 +359,7 @@ function convertProp(ctx: Ctx, raw: unknown, schema: JsonSchema, depth = 0, prop
   }
   if (Array.isArray(raw)) {
     return raw
-      .map(item => convertProp(ctx, item, schema.items ?? {}, depth + 1, propRefs))
+      .map(item => convertProp(ctx, item, schema.items ?? {}, depth + 1, propRefs, component))
       .filter(item => item !== DROP && item !== undefined);
   }
   if (isPlainObject(raw)) {
@@ -364,7 +383,7 @@ function convertProp(ctx: Ctx, raw: unknown, schema: JsonSchema, depth = 0, prop
       let childSchema = properties ? properties[key]! : {};
       if (key === 'value' && fieldKind === 'date') childSchema = { ...childSchema, format: 'date' };
       if (key === 'value' && (fieldKind === 'number' || fieldKind === 'slider')) childSchema = { type: 'number' };
-      const converted = convertProp(ctx, value, childSchema, depth + 1, propRefs);
+      const converted = convertProp(ctx, value, childSchema, depth + 1, propRefs, component);
       if (converted !== DROP && converted !== undefined) defineSafe(out, key, converted);
     }
     fillDefaults(out, branch ?? schema);
@@ -410,6 +429,235 @@ function isDeclaredProp(spec: ComponentSpec, key: string): boolean {
   return Object.prototype.hasOwnProperty.call(spec.propsSchema.properties ?? {}, key);
 }
 
+const TEXT_WEIGHTS = new Set(['normal', 'medium', 'semibold', 'bold']);
+const TEXT_TONES = new Set(['default', 'muted', 'accent', 'success', 'warning', 'danger']);
+const TEXT_VARIANTS = new Set(['body', 'title', 'subtitle', 'caption', 'label', 'code', 'muted']);
+const CHART_KINDS: Record<string, string> = {
+  line: 'line', bar: 'bar', area: 'area', pie: 'pie', doughnut: 'pie', donut: 'pie',
+};
+const TOOL_DATA_REF = /^tool:[A-Za-z0-9_.:-]+$/;
+
+function compareSortValues(a: unknown, b: unknown): number {
+  if (typeof a === 'number' && typeof b === 'number') return a - b;
+  if (a === null || a === undefined) return b === null || b === undefined ? 0 : 1;
+  if (b === null || b === undefined) return -1;
+  if (typeof a === 'number' && typeof b === 'number') return a - b;
+  return String(a).localeCompare(String(b));
+}
+
+/**
+ * Deterministic loose normalization of common real-model shape mistakes
+ * (design 6.4 style): keeps the intended artifact and records a warning.
+ * Runs on a mutable copy of the raw props before the compiler's prop loop, so
+ * it can also consume undeclared convenience props (`Table.title`,
+ * `Table.defaultSort`, Chart.js `type`/`options`) rather than flagging them.
+ */
+/** Materialize pure literal AST values (lang-core leaves some nested literals as AST nodes). */
+function literalOrValue(value: unknown): unknown {
+  if (isAstLike(value) && isPureLiteral(value)) return literalValue(value);
+  if (Array.isArray(value)) return value.map(literalOrValue);
+  return value;
+}
+
+function normalizeComponentProps(ctx: Ctx, spec: ComponentSpec, rawProps: Record<string, unknown>, basePath: string): void {
+  if (spec.name === 'Text' || spec.name === 'Card' || spec.name === 'Table' || spec.name === 'Chart' || spec.name === 'Choice' || spec.name === 'Tabs' || spec.name === 'Accordion') {
+    for (const key of Object.keys(rawProps)) {
+      const value = rawProps[key];
+      const materialized = literalOrValue(value);
+      if (materialized !== value) rawProps[key] = materialized;
+    }
+  }
+  switch (spec.name) {
+    case 'Text': {
+      const weight = rawProps.weight;
+      if (typeof weight === 'string' && !TEXT_WEIGHTS.has(weight) && TEXT_TONES.has(weight)) {
+        if (rawProps.tone === undefined || rawProps.tone === 'default') rawProps.tone = weight;
+        delete rawProps.weight;
+        markNormalized(ctx, 'TYPE_MISMATCH', basePath, `Text.weight ${JSON.stringify(weight)} to tone`);
+      }
+      const variant = rawProps.variant;
+      if (typeof variant === 'string' && !TEXT_VARIANTS.has(variant) && TEXT_TONES.has(variant)) {
+        if (rawProps.tone === undefined || rawProps.tone === 'default') rawProps.tone = variant;
+        delete rawProps.variant;
+        markNormalized(ctx, 'TYPE_MISMATCH', basePath, `Text.variant ${JSON.stringify(variant)} to tone`);
+      }
+      return;
+    }
+    case 'Card': {
+      if (typeof rawProps.children === 'string' && Array.isArray(rawProps.title)) {
+        const children = rawProps.children;
+        rawProps.children = rawProps.title;
+        rawProps.title = children;
+        markNormalized(ctx, 'TYPE_MISMATCH', basePath, 'Card(title, children) argument order swapped');
+      }
+      return;
+    }
+    case 'Table': {
+      let columns: string[] | undefined;
+      if (Array.isArray(rawProps.columns)) {
+        const original = rawProps.columns;
+        const normalized = original.map((item) => {
+          if (typeof item === 'string') return item;
+          if (isPlainObject(item)) {
+            const record = item as Record<string, unknown>;
+            for (const key of ['key', 'name', 'field', 'id', 'label', 'header', 'title']) {
+              if (typeof record[key] === 'string' && (record[key] as string).length > 0) return record[key] as string;
+            }
+          }
+          return item;
+        });
+        if (normalized.some((item, index) => item !== original[index])) {
+          rawProps.columns = normalized;
+          markNormalized(ctx, 'TYPE_MISMATCH', basePath, 'Table column objects to column-key strings');
+        }
+        if (normalized.every((item): item is string => typeof item === 'string')) columns = normalized;
+      } else if (rawProps.columns === undefined && Array.isArray(rawProps.rows)) {
+        const first = rawProps.rows.find(isPlainObject) as Record<string, unknown> | undefined;
+        if (first) {
+          const keys = Object.keys(first);
+          if (keys.length > 0) {
+            rawProps.columns = keys;
+            columns = keys;
+            markNormalized(ctx, 'SHAPE_MISMATCH', basePath, 'derived Table.columns from row keys');
+          }
+        }
+      }
+      if (Array.isArray(rawProps.rows) && rawProps.rows.length > 0 && rawProps.rows.every(Array.isArray) && columns && columns.length > 0) {
+        rawProps.rows = (rawProps.rows as unknown[][]).map((row) => {
+          const out: Record<string, unknown> = {};
+          columns!.forEach((column, index) => defineSafe(out, column, row[index] === undefined ? null : row[index]));
+          return out;
+        });
+        markNormalized(ctx, 'TYPE_MISMATCH', basePath, 'Table row arrays to row objects keyed by column');
+      }
+      if (typeof rawProps.title === 'string' && rawProps.caption === undefined) {
+        rawProps.caption = rawProps.title;
+        delete rawProps.title;
+        markNormalized(ctx, 'UNKNOWN_PROP', basePath, 'Table.title to caption');
+      } else if (rawProps.title !== undefined) {
+        delete rawProps.title;
+        markNormalized(ctx, 'UNKNOWN_PROP', basePath, 'dropped unsupported Table.title (caption already set)');
+      }
+      const applyDefaultSort = (spec: unknown, label: string): void => {
+        const sortSpec = isPlainObject(spec) ? spec as Record<string, unknown> : undefined;
+        const key = sortSpec && typeof sortSpec.key === 'string' ? sortSpec.key : undefined;
+        if (key && Array.isArray(rawProps.rows) && rawProps.rows.every(isPlainObject)) {
+          const direction = sortSpec?.direction === 'desc' ? -1 : 1;
+          const rows = [...(rawProps.rows as Record<string, unknown>[])];
+          rows.sort((a, b) => direction * compareSortValues(a[key], b[key]));
+          rawProps.rows = rows;
+        }
+        markNormalized(ctx, 'UNKNOWN_PROP', basePath, `${label} applied to rows and removed`);
+      };
+      if (isPlainObject(rawProps.sortable)) {
+        const spec = rawProps.sortable;
+        delete rawProps.sortable;
+        applyDefaultSort(spec, 'Table.defaultSort');
+      }
+      if (rawProps.defaultSort !== undefined) {
+        const spec = rawProps.defaultSort;
+        delete rawProps.defaultSort;
+        applyDefaultSort(spec, 'Table.defaultSort');
+      }
+      if (rawProps.dataRef !== undefined && typeof rawProps.dataRef === 'string' && !TOOL_DATA_REF.test(rawProps.dataRef) && Array.isArray(rawProps.rows) && rawProps.rows.length > 0) {
+        const label = rawProps.dataRef;
+        const caption = rawProps.caption;
+        const filterable = rawProps.filterable;
+        delete rawProps.dataRef;
+        if (caption === undefined) {
+          rawProps.caption = label;
+        } else if (typeof caption === 'boolean') {
+          rawProps.caption = label;
+          rawProps.filterable = caption;
+          if (typeof filterable === 'boolean') rawProps.sortable = filterable;
+        }
+        markNormalized(ctx, 'EXPR_UNSAFE', basePath, `moved non-tool Table.dataRef ${JSON.stringify(label)} out of dataRef (inline rows present)`);
+      }
+      return;
+    }
+    case 'Chart': {
+      if (typeof rawProps.type === 'string') {
+        const mapped = CHART_KINDS[rawProps.type.toLowerCase()];
+        if (mapped !== undefined && rawProps.kind === undefined) {
+          rawProps.kind = mapped;
+          delete rawProps.type;
+          markNormalized(ctx, 'TYPE_MISMATCH', basePath, `Chart.type ${JSON.stringify(rawProps.type)} to kind ${JSON.stringify(mapped)}`);
+        } else if (rawProps.kind !== undefined) {
+          delete rawProps.type;
+          markNormalized(ctx, 'UNKNOWN_PROP', basePath, 'dropped Chart.type (kind already set)');
+        }
+      }
+      if (typeof rawProps.kind === 'string') {
+        const mapped = CHART_KINDS[rawProps.kind.toLowerCase()];
+        if (mapped !== undefined && mapped !== rawProps.kind) {
+          const original = rawProps.kind;
+          rawProps.kind = mapped;
+          markNormalized(ctx, 'TYPE_MISMATCH', basePath, `Chart.kind ${JSON.stringify(original)} to ${JSON.stringify(mapped)}`);
+        }
+      }
+      const data = rawProps.data;
+      if (isPlainObject(data)) {
+        const record = data as Record<string, unknown>;
+        if (Array.isArray(record.labels) && Array.isArray(record.datasets)) {
+          const labels = record.labels;
+          const datasets = record.datasets.filter(isPlainObject) as Record<string, unknown>[];
+          if (labels.length > 0 && datasets.length > 0) {
+            const xKey = typeof rawProps.x === 'string' && rawProps.x.length > 0 ? rawProps.x : 'label';
+            const series = datasets.map((entry, index) => typeof entry.label === 'string' && entry.label.length > 0 ? entry.label : `series${index + 1}`);
+            const rows = labels.map((label, rowIndex) => {
+              const row: Record<string, unknown> = {};
+              defineSafe(row, xKey, label);
+              datasets.forEach((entry, datasetIndex) => {
+                const values = Array.isArray(entry.data) ? entry.data : [];
+                defineSafe(row, series[datasetIndex]!, values[rowIndex] === undefined ? null : values[rowIndex]);
+              });
+              return row;
+            });
+            rawProps.data = rows;
+            if (rawProps.x === undefined || rawProps.x === null) rawProps.x = xKey;
+            if (rawProps.series === undefined || rawProps.series === null) rawProps.series = series;
+            markNormalized(ctx, 'SHAPE_MISMATCH', basePath, `Chart.js labels/datasets object to ${rows.length} row(s)`);
+          }
+        }
+      }
+      if (isPlainObject(rawProps.options)) {
+        const options = rawProps.options as Record<string, unknown>;
+        if (rawProps.title === undefined && typeof options.title === 'string') rawProps.title = options.title;
+        delete rawProps.options;
+        markNormalized(ctx, 'SHAPE_MISMATCH', basePath, 'moved Chart options object into chart props');
+      }
+      if (isPlainObject(rawProps.title)) {
+        const options = rawProps.title as Record<string, unknown>;
+        if (typeof options.title === 'string') rawProps.title = options.title;
+        else delete rawProps.title;
+        markNormalized(ctx, 'SHAPE_MISMATCH', basePath, 'moved Chart options object into chart props');
+      }
+      if (Array.isArray(rawProps.data) && rawProps.data.length > 0 && typeof rawProps.dataRef === 'string' && !TOOL_DATA_REF.test(rawProps.dataRef)) {
+        const label = rawProps.dataRef;
+        delete rawProps.dataRef;
+        if (rawProps.title === undefined) rawProps.title = label;
+        markNormalized(ctx, 'EXPR_UNSAFE', basePath, `moved non-tool Chart.dataRef ${JSON.stringify(label)} to title (inline data present)`);
+      }
+      return;
+    }
+    default:
+      return;
+  }
+}
+
+/** Wrap a lone non-container root (Code, Chart, Table, Text, ...) in a Stack. */
+function wrapNonContainerRoot(ctx: Ctx, rootId: string): string {
+  const node = ctx.nodes.get(rootId);
+  if (!node) return rootId;
+  const spec = specOf(ctx, node.type);
+  if (!spec || spec.children) return rootId;
+  if (!specOf(ctx, 'Stack')) return rootId;
+  const id = nextNodeId(ctx);
+  ctx.nodes.set(id, { id, type: 'Stack', props: {}, children: [rootId] });
+  markNormalized(ctx, 'TYPE_MISMATCH', 'root', `non-container root ${node.type} wrapped in Stack`);
+  return id;
+}
+
 // ---------------------------------------------------------------------------
 // DSL parse result -> IR
 // ---------------------------------------------------------------------------
@@ -431,7 +679,8 @@ export function compileParseResult(parsed: ParseResult, options: CompileOptions)
 
   const hasRootValue = parsed.root !== null && parsed.root !== undefined;
   const rootIsElement = hasRootValue && isElement(parsed.root);
-  const rootId = rootIsElement ? compileElement(ctx, parsed.root as ElementNode, undefined) : null;
+  const rawRootId = rootIsElement ? compileElement(ctx, parsed.root as ElementNode, undefined) : null;
+  const rootId = rawRootId ? wrapNonContainerRoot(ctx, rawRootId) : null;
 
   // lang-core issues that are not attached to a materialized node. A
   // missing-required / null-required for a ref-typed prop (`Choice([a, b])`
@@ -502,7 +751,8 @@ function compileElement(ctx: Ctx, element: ElementNode, statementId: string | un
   const childKey = childPropKey(spec);
   const children: string[] = [];
   const propSchema = spec.propsSchema.properties ?? {};
-  const rawProps = (element.props ?? {}) as Record<string, unknown>;
+  const rawProps: Record<string, unknown> = { ...((element.props ?? {}) as Record<string, unknown>) };
+  normalizeComponentProps(ctx, spec, rawProps, `${sid ? `statement:${sid}` : 'root'}.props`);
   const keys = [...Object.keys(propSchema), ...Object.keys(rawProps).filter(key => !(key in propSchema))];
   let propRefs: Record<string, PropRef[]> | undefined;
   for (const key of keys) {
@@ -552,7 +802,7 @@ function compileElement(ctx: Ctx, element: ElementNode, statementId: string | un
     }
     const slotSchema = propSchema[key] ?? {};
     const collected: PropRef[] = [];
-    const converted = convertProp(ctx, raw, slotSchema, 0, collected);
+    const converted = convertProp(ctx, raw, slotSchema, 0, collected, spec.name);
     if (collected.length > 0) {
       propRefs ??= {};
       propRefs[key] = collected;
@@ -802,6 +1052,7 @@ export function compileJsonTree(input: unknown, options: CompileOptions): Compil
   } else {
     rootId = compileJsonNode(ctx, tree, 0);
   }
+  if (rootId) rootId = wrapNonContainerRoot(ctx, rootId);
   const state = isPlainObject(tree.state) ? { ...tree.state } : {};
   const computed: ComputedEntry[] = Array.isArray(tree.computed)
     ? tree.computed.filter(isPlainObject).map((entry, index) => ({
@@ -933,6 +1184,7 @@ function compileJsonNode(ctx: Ctx, node: unknown, depth: number, namedRef?: (nam
   if (node.children !== undefined && !Array.isArray(node.children)) {
     ctx.errors.push({ code: 'TYPE_MISMATCH', path: `${sid ?? 'nodes'}.children`, message: 'node "children" must be an array of nodes', got: typeNameOf(node.children), fix: '"children": [{ "type": "Text", ... }]' });
   }
+  normalizeComponentProps(ctx, spec, rawProps, `${sid ?? 'nodes'}.props`);
   const props: Record<string, unknown> = {};
   const children: string[] = [];
   const keys = [...Object.keys(propSchema), ...Object.keys(rawProps).filter(key => !(key in propSchema))];
@@ -953,7 +1205,7 @@ function compileJsonNode(ctx: Ctx, node: unknown, depth: number, namedRef?: (nam
     }
     const slotSchema = propSchema[key] ?? {};
     const collected: PropRef[] = [];
-    const converted = convertProp(ctx, raw, slotSchema, 0, collected);
+    const converted = convertProp(ctx, raw, slotSchema, 0, collected, spec.name);
     if (collected.length > 0) {
       propRefs ??= {};
       propRefs[key] = collected;

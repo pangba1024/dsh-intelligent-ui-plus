@@ -205,6 +205,40 @@ describe('IuiTurnTail', () => {
     expect(text).toContain('Fallback UI');
   });
 
+  it('skips inline entries already mounted by a fence but keeps turn-tail mounts', async () => {
+    // Real DSH Web: the token fence mounts the inline widget in the message
+    // body, then the turnTail request returns `already-mounted` with mount
+    // `fence`. Re-presenting it produced a stray "already displayed above"
+    // note at the end of the turn; tail mounts/fallbacks must still render.
+    const inlineWidget = makeWidget('root = Stack([Text("Inline UI")])', 'w_inline');
+    const fallbackWidget = makeWidget('root = Stack([Text("Fallback UI")])', 'w_fallback');
+    const api = fakeApi({
+      turnTail: vi.fn(async (): Promise<TurnTailResponse> => ({
+        entries: [
+          { kind: 'already-mounted', widgetId: 'w_inline', widget: inlineWidget, mount: 'fence' },
+          { kind: 'already-mounted', widgetId: 'w_fallback', widget: fallbackWidget, mount: 'turnTail' },
+        ],
+        ui: inlineWidget.ui,
+      })),
+    });
+    const renderer = createTestRenderer(createElement(IuiTurnTail, { turn: { turn: 1 }, sessionId: 's1', api }));
+    await tick();
+    const text = textOf(renderer.tree);
+    expect(text).toContain('Fallback UI');
+    expect(text).not.toContain('Inline UI');
+    expect(text).not.toContain('already displayed above');
+
+    const onlyInline = fakeApi({
+      turnTail: vi.fn(async (): Promise<TurnTailResponse> => ({
+        entries: [{ kind: 'already-mounted', widgetId: 'w_inline', widget: inlineWidget, mount: 'fence' }],
+        ui: inlineWidget.ui,
+      })),
+    });
+    const empty = createTestRenderer(createElement(IuiTurnTail, { turn: { turn: 1 }, sessionId: 's1', api: onlyInline }));
+    await tick();
+    expect(empty.tree).toBeNull();
+  });
+
   it('renders nothing when disabled or unavailable', async () => {
     const api = fakeApi({ turnTail: vi.fn(async (): Promise<TurnTailResponse> => ({
       entries: [],

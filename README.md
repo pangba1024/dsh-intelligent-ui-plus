@@ -11,9 +11,11 @@ instead of only static Markdown.
 > local-first state with optimistic concurrency, read-only DataRefs, native confirmation
 > and the security/accessibility baseline are implemented and covered by the test suite.
 > The Widget channel stays **off by default** (`ui_widget` is not registered or exposed).
-> Live DSH Web verification against a running host and the real `deepseek-flash`
-> acceptance run are still pending; see [Quick start](docs/quick-start.md) and
-> [Usage guide](docs/usage.md).
+> Live DSH Web verification against a source-launched DSH Web `0.3.0-rc.2` (isolated
+> profile, mock provider) and the real `deepseek-flash` smoke (12 cases) and 40-case ×3
+> acceptance evaluation have passed the three M1 gates (90.5% first-pass parameter
+> validity, 97.2% routing pairs, 98.8% artifact visibility). See
+> [Quick start](docs/quick-start.md) and [Usage guide](docs/usage.md).
 
 ## What it does
 

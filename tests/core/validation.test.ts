@@ -137,3 +137,28 @@ describe('rewriteTrailingNamed (unchanged sugar)', () => {
     expect(out.source).toBe(source);
   });
 });
+
+describe('ParseGuard named argument forms', () => {
+  it.each([
+    ['trailing gap only', 'root = Stack([Text("a")], { gap: "sm" })', 'Stack', { gap: 'sm' }],
+    ['direction and gap object', 'root = Stack([Text("a")], { direction: "vertical", gap: "sm" })', 'Stack', { direction: 'vertical', gap: 'sm' }],
+    ['positional slots plus trailing gap', 'root = Stack([Text("a")], "vertical", "start", { gap: "sm" })', 'Stack', { direction: 'vertical', align: 'start', gap: 'sm' }],
+    ['equals named args', 'root = Stack([Text("a")], direction = "vertical", gap = "sm")', 'Stack', { direction: 'vertical', gap: 'sm' }],
+    ['colon named args', 'root = Stack([Text("a")], direction: "vertical", gap: "sm")', 'Stack', { direction: 'vertical', gap: 'sm' }],
+    ['gap as fourth positional', 'root = Stack([Text("a")], "vertical", "start", "sm")', 'Stack', { direction: 'vertical', align: 'start', gap: 'sm' }],
+    ['Text tone equals', 'root = Stack([Text("hi", "caption", tone = "muted")])', 'Text', { text: 'hi', variant: 'caption', tone: 'muted' }],
+    ['Text tone colon', 'root = Stack([Text("hi", tone: "danger")])', 'Text', { text: 'hi', tone: 'danger' }],
+    ['leading Card object', 'root = Card({ title: "T", tone: "accent" }, [Text("a")])', 'Card', { title: 'T', tone: 'accent' }],
+    ['Table all in named object', 'root = Stack([Table({ columns: ["name"], rows: [{ name: "A" }] })])', 'Table', { columns: ['name'], rows: [{ name: 'A' }] }],
+    ['bare undefined slot', 'root = Stack([Card([Text("a")], undefined, "accent")])', 'Card', { tone: 'accent' }],
+  ])('%s', (_name, source, type, props) => {
+    const result = compileProgram(source);
+    expect(result.ok).toBe(true);
+    expect(result.program?.nodes.find(node => node.type === type)?.props).toMatchObject(props);
+  });
+
+  it('leaves a prop given both positionally and by name for the validator', () => {
+    const result = compileProgram('root = Stack([Text("hi", "title", { variant: "caption" })])');
+    expect(result.ok).toBe(false);
+  });
+});

@@ -72,7 +72,7 @@ function requireString(record: Record<string, unknown>, key: string): string | n
  * Transport-free route dispatch. Returns JSON-ready bodies for tests and the
  * Node adapter alike.
  */
-export function handleRoute(service: IuiService, request: RouteRequest): RouteResponse {
+export async function handleRoute(service: IuiService, request: RouteRequest): Promise<RouteResponse> {
   if (!request.peerOwner) {
     return errorResponse(403, { code: 'DENIED', message: 'owner access required' });
   }
@@ -185,7 +185,7 @@ export function handleRoute(service: IuiService, request: RouteRequest): RouteRe
       const body = asRecord(request.body);
       if (!body) return errorResponse(400, { code: 'INVALID_INPUT', message: 'body must be an object' });
       const input = body as unknown as IntentRequest;
-      const response: IntentResponse = service.submitIntent(input);
+      const response: IntentResponse = await service.submitIntent(input);
       if (response.ok) return { status: 200, body: response, headers: JSON_HEADERS };
       const error = response.error ?? { code: 'INVALID_INPUT' as const, message: 'intent rejected' };
       return fromStateError(error);
@@ -263,7 +263,7 @@ export function createWebHandler(service: IuiService): (req: IncomingMessage, re
         }
       }
     }
-    const response = handleRoute(service, {
+    const response = await handleRoute(service, {
       method,
       path: url.pathname,
       query,

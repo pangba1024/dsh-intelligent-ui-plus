@@ -307,7 +307,7 @@ export const Choice = defineComponent({
     type: 'object',
     additionalProperties: false,
     properties: {
-      options: { type: 'array', minItems: 1, maxItems: 50, items: nodeRef() },
+      options: { type: 'array', minItems: 1, maxItems: 50, items: nodeRef(), description: 'Component references to Text/Markdown nodes (e.g. optA), not plain strings' },
       multiple: bool({ default: false }),
       title: str({ maxLength: 200 }),
       name: str({ maxLength: 64 }),

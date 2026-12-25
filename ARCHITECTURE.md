@@ -32,9 +32,10 @@ src/client/      DSH Web client entry (name, inject, apply): fence/turnTail slot
   Own code only adds `ParseGuard`/`ParserAdapter`, compiler, validator.
 - Reach for a new dependency only with an explicit decision; keep the Host runtime
   dependencies external in `scripts/build.mjs`.
-- Verification status: unit/integration tests, the deterministic M1 mock evaluation and
-  the client bundle budget are in place; live DSH Web verification and a real
-  `deepseek-flash` acceptance run are maintained in the M1 execution plan.
+- Verification status: unit/integration tests (30 files / 483 tests), the deterministic
+  M1 mock evaluation, the real `deepseek-flash` smoke and 40×3 acceptance run (all three
+  M1 gates passed on 2026-12-25) and the client bundle budget are in place; details are
+  maintained in the M1 execution plan.
 
 ## 2. Component registry
 

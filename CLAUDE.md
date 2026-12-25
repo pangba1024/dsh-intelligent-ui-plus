@@ -27,8 +27,10 @@ file before changing behaviour.
   dependency) without asking first; props schemas should use in-repo JSON Schema
   descriptions unless a decision record says otherwise.
 - `internal-docs/` is git-ignored, local-only and not published. When you need the
-  "why", read `internal-docs/04-plugin-design.md` and `08-review-absorption.md`; do not
-  copy design-doc text into shipped English docs.
+  "why", read `internal-docs/04-plugin-design.md` and `08-review-absorption.md`; when you
+  need to debug/verify against a running DSH Web or run real-model evaluation, follow
+  `internal-docs/09-dsh-plugin-debugging.md` and `07-local-environment.md`; do not copy
+  design-doc text into shipped English docs.
 
 ## Architecture and layering
 

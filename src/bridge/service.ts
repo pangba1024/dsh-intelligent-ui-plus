@@ -82,12 +82,16 @@ export interface IuiServiceOptions {
   readonly generateArtifactId?: () => string;
   readonly repair?: RepairFn;
   readonly crash?: CrashInjector;
-  /** Delivers a confirmed outbound prompt to the Host agent; false/undefined = no live agent. */
+  /**
+   * Delivers a confirmed outbound prompt to the Host agent. Returning false,
+   * throwing, or omitting the callback reports TARGET_STALE. The Host may
+   * resume a cold session asynchronously, so the callback may return a promise.
+   */
   readonly dispatchPrompt?: (sessionId: string, text: string, meta: {
     readonly artifactId: string;
     readonly widgetId: string;
     readonly kind: 'prompt.send' | 'action.invoke';
-  }) => boolean;
+  }) => boolean | Promise<boolean>;
 }
 
 export interface SessionEventLike {
@@ -412,16 +416,28 @@ export class IuiService {
     const text = [
       'Intelligent UI+ (DSH Web) lets you render durable interactive artifacts with the `ui_render` tool instead of plain Markdown.',
       'Use it for structured/interactive answers (tables, charts, forms, calculators, comparisons, timelines). Ordinary conversation stays plain text.',
-      `Current turn profile: ${profile}. Prefer the components below; if you need a component outside this profile, pass a different "profile" hint (explain, data, form, code) or "full" for any of the 14 native components.`,
+      `Current turn profile: ${profile}. Prefer the components below; if you need a component outside this profile, pass a different "profile" hint (explain, data, form, code) or "full" for any of the 14 native components. Chart/Table/Grid need "data"; Form/Choice need "form"; Code needs "code". If a program mixes components from multiple profiles (e.g. Table + Choice/Form), pass "full" on the first call; never pass a profile that omits a component your program uses.`,
       doc.text,
+      'When NOT to call ui_render (answer in plain Markdown instead):',
+      '- Pure explanations, definitions, prose answers, or requests that say "only in plain text" / "in prose" / "in words".',
+      '- Requests to explain in a Markdown table (e.g. "Explain in a Markdown table ...") are plain text: write a GitHub-style pipe table in your reply, never call ui_render.',
+      '- Code requests that just ask for a snippet, command, or query (e.g. "Write a Python one-liner", "Give me the SQL query", "Show the Python code"): answer with a Markdown code block, not a Code artifact. Exception: if the request asks for a code panel/card, a copyable panel/card, or line numbers, you MUST call ui_render with the Code component.',
+      '- Browser page/image/3D content: HTML/CSS/JS pages, images or photos, 3D scenes, Three.js, WebGL, shader playgrounds. Native UI cannot run them, so explain in plain Markdown (a Markdown code block is fine if code was requested); never wrap them in ui_render (not even a Code panel showing the page code).',
+      '- When asked to build a UI and no real data is supplied, use clearly labeled illustrative sample data instead of asking the user a clarifying question first.',
       'ui_render rules:',
-      '- Pass a complete program in `program` (OpenUI DSL string or JSON tree). Never emit HTML, JavaScript or CSS in native artifacts.',
+      '- Call the `ui_render` tool itself to render; never print the tool arguments or program as JSON/Markdown in your reply.',
+      '- Pass a complete program in `program` (OpenUI DSL string or JSON tree). Send the full program on the first call — no empty placeholder Table/Chart/Form waiting for a later call; retry only after `ok:false`. Never emit HTML, JavaScript or CSS in native artifacts.',
       '- Optional args: `placement` ("inline" default, "tail", "document"), `title`, `profile`, `requestId`.',
+      '- The program root must be a container (Stack, Grid, Card, Tabs, Accordion); wrap a lone Table, Chart, Code or Text in `Stack([...])`.',
+      '- DSL syntax: positional args follow the catalog signature, optional props go in one trailing `{ key: value }` object (or `key=value`). Use single-line double-quoted strings with \\n escapes and escaped quotes written once as \\" (not \\\\"); no raw newlines or triple quotes inside strings. Object keys with spaces must be quoted.',
+      '- ComponentRef props (`Choice.options`, `Tabs.tabs[].content`, `Accordion.items[].content`) take component references, not plain strings: define nodes like `optA = Text("Book hotel")` and pass `Choice([optA, optB])`, or pass inline calls like `content: Markdown("...")`.',
+      '- Chart: `Chart(kind, data, x, series, { title })` where data is an array of row objects like `[{month: "Jan", revenue: 12}]` — not Chart.js `{labels, datasets}`. Omit `dataRef` unless the prompt gives an actual `tool:<callId>`; never pass a title/summary string in the `dataRef` slot. Table: `columns` is an array of column-key strings and `rows` is an array of objects keyed by those columns.',
+      '- Use only props declared in the signatures; optional props go in the trailing `{ ... }` object. Do not invent props (e.g. `selectable`, `emptyText`, `placeholder` on Table) or extra positional args. `Choice(options, { multiple, title, name })` takes options only, then named props. A request for a filterable table/grid is just `Table(columns, rows, { caption })` — filtering/sorting are built in; no extra filter widget is required.',
       '- For placement "inline", after a successful call include exactly one closed fenced block labeled iui whose body is only the returned pinned ref, like:',
       '```iui',
       'iui:art_xxx@r1',
       '```',
-      'Never invent an artifact id or token; a missing/wrong token falls back to the turn tail.',
+      'This is mandatory: if ui_render returned ok:true, your final answer MUST include that exact ```iui fence with the returned ref; never invent an artifact id or token, and never write an iui fence when no ui_render call succeeded in this turn. A missing/wrong token falls back to the turn tail.',
       '- If `ui_render` returns ok:false, read `errors`/`fixes`, fix the program and call `ui_render` once more; if it still fails, answer in plain Markdown without an iui fence.',
       '- DataRefs: `@Data("tool:<callId>")` only resolves allowlisted structured tool results from this session. Do not invent DataRef ids.',
       '- Widgets are disabled in this version: never call ui_widget and never output raw HTML.',
@@ -990,7 +1006,7 @@ export class IuiService {
   // Outbound bridge intents (native confirmation enforced)
   // ---------------------------------------------------------------------------
 
-  submitIntent(request: IntentRequest): IntentResponse {
+  async submitIntent(request: IntentRequest): Promise<IntentResponse> {
     if (!isRecord(request)) return { ok: false, error: { code: 'INVALID_INPUT', message: 'intent body must be an object' } };
     if (request.kind !== 'prompt.send' && request.kind !== 'action.invoke') {
       return { ok: false, error: { code: 'METHOD_NOT_ALLOWED', message: `intent "${String(request.kind)}" is handled locally by the native bridge` } };
@@ -1027,9 +1043,9 @@ export class IuiService {
     }
     let delivered = false;
     try {
-      delivered = this.dispatchPrompt?.(request.sessionId, text, {
+      delivered = (await this.dispatchPrompt?.(request.sessionId, text, {
         artifactId: request.artifactId, widgetId: request.widgetId, kind: request.kind,
-      }) === true;
+      })) === true;
     } catch {
       delivered = false;
     }
@@ -1058,7 +1074,12 @@ export class IuiService {
 
 /** Create a fresh unique prompt message id without importing the DSH LLM runtime package. */
 export function newMessageId(): string {
-  return `msg_${randomUUID().replace(/-/g, '')}`;
+  return randomUUID();
+}
+
+/** Create a fresh unique prompt request id for the DSH session-controller dispatch path. */
+export function newPromptRequestId(): string {
+  return `iui-bridge-${randomUUID()}`;
 }
 
 /** Random default artifact id suffix helper (Host tool tests / isolated runs). */

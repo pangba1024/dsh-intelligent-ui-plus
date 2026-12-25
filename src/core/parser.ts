@@ -46,11 +46,42 @@ export function positionalProps(spec: ComponentSpec): string[] {
   return [...(dsl?.positional ?? [])].filter(key => key in props);
 }
 
-/** Props not passed positionally; they may be given in the trailing `{named}` object. */
+/** Props not passed positionally; they may be given in a `{named}` object or `key = value` arg. */
 export function namedProps(spec: ComponentSpec): string[] {
   const positional = positionalProps(spec);
   const childLike = childPropKeys(spec);
   return Object.keys(spec.propsSchema.properties ?? {}).filter(key => !positional.includes(key) && !childLike.has(key));
+}
+
+/**
+ * Slot order lang-core maps arguments onto: the DSL positional props first,
+ * then every remaining declared prop in schema order (the same order built by
+ * `withLeadingOptionalSlots`). ParseGuard must use this order — not the raw
+ * propsSchema order — when placing named props into slots (e.g. Stack's
+ * positional order is children, direction, align and only then gap).
+ */
+function slotOrderProps(spec: ComponentSpec): string[] {
+  const ordered = [...positionalProps(spec)];
+  for (const key of Object.keys(spec.propsSchema.properties ?? {})) {
+    if (!ordered.includes(key)) ordered.push(key);
+  }
+  return ordered;
+}
+
+/**
+ * Common model prop aliases mapped onto declared slots so the compiler can
+ * normalize them (Chart.js `type`/`options`; Table `title`/`defaultSort`).
+ */
+function propAlias(component: string, key: string): string | undefined {
+  if (component === 'Chart') {
+    if (key === 'type') return 'kind';
+    if (key === 'options') return 'title';
+  }
+  if (component === 'Table') {
+    if (key === 'title') return 'caption';
+    if (key === 'defaultSort') return 'sortable';
+  }
+  return undefined;
 }
 
 /** Prop names that hold child component references (for components that render children). */
@@ -102,7 +133,12 @@ function buildLibrary(components: readonly ComponentSpec[]): Library {
       // the first optional slot is checked by the Validator instead. Loose
       // slots accept refs, inline components and lazy `@Each` expressions.
       let field: SchemaVerb;
-      const strict = isRequired && !optionalSeen;
+      // Table.columns is a required leading slot, but models often pass
+      // column descriptor objects (`{ key, label }`). Keep the slot loose so
+      // lang-core preserves them for the compiler's deterministic
+      // normalization instead of dropping the array.
+      const compilerNormalized = spec.name === 'Table' && key === 'columns';
+      const strict = isRequired && !optionalSeen && !compilerNormalized;
       if (refKeys.has(key)) field = spec.children && strict ? childRef : loose;
       else if (strict) field = toField(prop);
       else field = loose;
@@ -330,11 +366,187 @@ export interface RewriteOptions {
   readonly onUnknownNamed?: (call: UnknownNamedCall) => void;
 }
 
+/**
+ * Re-encode string literals lang-core cannot tokenize: triple-quoted strings
+ * (`"""..."""`) and standard strings that contain raw newlines/tabs. Both
+ * become ordinary single-line double-quoted strings with `\n` escapes. Only
+ * strings that need rewriting are touched; `mapOffset` maps offsets in the
+ * rewritten text back to the original source.
+ */
+function normalizeStringLiterals(input: string): { text: string; mapOffset: (offset: number) => number; changed: boolean } {
+  const n = input.length;
+  const changes: { origStart: number; origEnd: number; newStart: number; newEnd: number }[] = [];
+  let out = '';
+  let last = 0;
+  let i = 0;
+  const record = (start: number, end: number, replacement: string): void => {
+    const newStart = out.length + (start - last);
+    out += input.slice(last, start) + replacement;
+    changes.push({ origStart: start, origEnd: end, newStart, newEnd: out.length });
+    last = end;
+    i = end;
+  };
+  const escapeContent = (content: string, escapeQuotes: boolean): string => {
+    let result = '';
+    for (let k = 0; k < content.length; k++) {
+      const ch = content[k]!;
+      if (ch === '\\') {
+        const next = content[k + 1];
+        if (next === undefined) { result += '\\\\'; continue; }
+        if (next === '\n' || next === '\r') {
+          k++;
+          if (next === '\r' && content[k + 1] === '\n') k++;
+          continue;
+        }
+        result += ch + next;
+        k++;
+        continue;
+      }
+      if (ch === '"' && escapeQuotes) result += '\\"';
+      else if (ch === '\n') result += '\\n';
+      else if (ch === '\r') result += '\\r';
+      else if (ch === '\t') result += '\\t';
+      else if (ch < ' ' || ch === ' ' || ch === ' ') result += '\\u' + ch.charCodeAt(0).toString(16).padStart(4, '0');
+      else result += ch;
+    }
+    return result;
+  };
+  const skipWs = (pos: number): number => {
+    let p = pos;
+    while (p < n && (input[p] === ' ' || input[p] === '\t' || input[p] === '\r' || input[p] === '\n')) p++;
+    return p;
+  };
+  const stringEnd = (open: number): number => {
+    let p = open + 1;
+    while (p < n) {
+      if (input[p] === '\\') { p += 2; continue; }
+      if (input[p] === '"') return p + 1;
+      p++;
+    }
+    return -1;
+  };
+  while (i < n) {
+    const c = input[i]!;
+    if (c === '/' && input[i + 1] === '/') {
+      while (i < n && input[i] !== '\n') i++;
+      continue;
+    }
+    // `{ ["Status code"]: value }` (bracket-quoted key) -> `{ "Status code": value }`.
+    if (c === '[') {
+      const q = skipWs(i + 1);
+      if (input[q] === '"') {
+        const after = stringEnd(q);
+        if (after !== -1) {
+          const bracket = skipWs(after);
+          const colon = skipWs(bracket + 1);
+          if (input[bracket] === ']' && input[colon] === ':') {
+            record(i, bracket + 1, input.slice(q, after));
+            continue;
+          }
+        }
+      }
+      i++;
+      continue;
+    }
+    // `{ Typical Use: "..." }` (unquoted multi-word object key) -> quoted key.
+    if (c === '{' || c === ',') {
+      const start = skipWs(i + 1);
+      let p = start;
+      let words = 0;
+      let wordEnd = start;
+      for (;;) {
+        if (p >= n || !/[A-Za-z_$]/.test(input[p]!)) break;
+        let q = p + 1;
+        while (q < n && /[A-Za-z0-9_$]/.test(input[q]!)) q++;
+        words++;
+        wordEnd = q;
+        const next = skipWs(q);
+        // Another identifier word after whitespace continues the multi-word key.
+        if (words >= 1 && next > q && next < n && /[A-Za-z_$]/.test(input[next]!)) { p = next; continue; }
+        p = next;
+        break;
+      }
+      if (words >= 2 && input[p] === ':' && input[p + 1] !== ':') {
+        const key = input.slice(start, wordEnd).replace(/\s+/g, ' ');
+        record(start, wordEnd, JSON.stringify(key));
+        continue;
+      }
+      i++;
+      continue;
+    }
+    if (c !== '"') { i++; continue; }
+    if (input.startsWith('"""', i)) {
+      const close = input.indexOf('"""', i + 3);
+      if (close !== -1) {
+        record(i, close + 3, `"${escapeContent(input.slice(i + 3, close), true)}"`);
+        continue;
+      }
+      i++;
+      continue;
+    }
+    let j = i + 1;
+    let closed = false;
+    let hasControl = false;
+    let overEscaped = false;
+    while (j < n) {
+      const ch = input[j]!;
+      if (ch === '\\') {
+        const next = input[j + 1];
+        // `\\"` inside a string is a double-escaped quote (models emitting
+        // JSON-escaped code inside a DSL string): treat it as `\"` when the
+        // quote is followed by string content rather than a delimiter.
+        if (next === '\\' && input[j + 2] === '"') {
+          const after = input[j + 3] ?? '';
+          if (overEscaped || (after !== '' && !/[,)\]}:;\s]/.test(after))) {
+            overEscaped = true;
+            j += 3;
+            continue;
+          }
+          j += 2;
+          continue;
+        }
+        if (next === '\n' || next === '\r') hasControl = true;
+        j += 2;
+        continue;
+      }
+      if (ch === '"') { closed = true; break; }
+      if (ch === '\n' || ch === '\r' || ch === '\t') hasControl = true;
+      j++;
+    }
+    if (!closed) { i++; continue; }
+    if (hasControl || overEscaped) {
+      const rawContent = input.slice(i + 1, j);
+      const content = overEscaped ? rawContent.replace(/\\\\"/g, '\\"') : rawContent;
+      record(i, j + 1, `"${escapeContent(content, false)}"`);
+      continue;
+    }
+    i = j + 1;
+  }
+  if (changes.length === 0) return { text: input, mapOffset: offset => offset, changed: false };
+  out += input.slice(last);
+  const mapOffset = (offset: number): number => {
+    let shift = 0;
+    for (const change of changes) {
+      if (offset < change.newStart) return offset - shift;
+      if (offset < change.newEnd) return change.origStart + (offset - change.newStart);
+      shift += (change.newEnd - change.newStart) - (change.origEnd - change.origStart);
+    }
+    return offset - shift;
+  };
+  return { text: out, mapOffset, changed: true };
+}
+
 export function rewriteDsl(source: string, components: readonly ComponentSpec[], options: RewriteOptions = {}): { source: string; rewritten: boolean } {
   const specs = new Map(components.map(spec => [spec.name, spec]));
   const onUnknownNamed = options.onUnknownNamed;
-  const n = source.length;
   let rewritten = false;
+  const normalized = normalizeStringLiterals(source);
+  const mapOffset = normalized.mapOffset;
+  if (normalized.changed) {
+    source = normalized.text;
+    rewritten = true;
+  }
+  const n = source.length;
 
   const skipSpace = (pos: number): number => {
     let p = pos;
@@ -700,58 +912,85 @@ export function rewriteDsl(source: string, components: readonly ComponentSpec[],
     return result;
   };
 
-  /** Rewrite `name(args..., {named})` in `view` into a positional call with `null` placeholders. */
+  /**
+   * Rewrite `name(args..., {named})` and `name(..., key = value)` calls in
+   * `view` into pure positional calls with `null` placeholders. A top-level
+   * object literal whose keys all name declared props (in any argument
+   * position, e.g. `Card({ title: "T" }, [...])` or `Table({ columns, rows })`)
+   * is treated as named props as well. Bare `undefined` arguments become
+   * `null` slots (lang-core would read `undefined` as a component reference).
+   */
   const rewriteCallIn = (view: string, name: string, open: number, spec: ComponentSpec, stop: number): { text: string; end: number } | null => {
     const props = Object.keys(spec.propsSchema.properties ?? {});
-    const positional = positionalProps(spec);
-    const optional = namedProps(spec);
     if (props.length === 0) return null;
+    const order = slotOrderProps(spec);
     const close = matchBracketIn(view, open, stop);
     if (close === -1) return null;
     const trimmed = splitArgsIn(view, open, close - 1);
     if (trimmed.length === 0) return null;
-    const last = trimmed[trimmed.length - 1]!;
-    if (view[last.start] !== '{' || view[last.end - 1] !== '}' || matchBracketIn(view, last.start, last.end) !== last.end) return null;
-    const entries = view === source ? objectEntries(last.start, last.end - 1) : objectEntriesIn(view, last.start, last.end - 1);
-    if (!entries || entries.length === 0) return null;
-    // A last-argument object is the positional named-object only when every
-    // key names a prop that may be given in `{ named }` form: positional
-    // props (sugar for the slot) or optional props. A declared-but-positional-
-    // only prop (e.g. `children`, `action`, a node reference) is not accepted
-    // here: lang-core maps it positionally into the next slot, which the
-    // validator flags (TYPE_MISMATCH / required prop missing) rather than
-    // silently reordering arguments.
-    if (!entries.every(entry => optional.includes(entry.key) || positional.includes(entry.key))) {
-      // A trailing object that names props the component does not declare is
-      // either a typo in a named-object (`Text("hi", { varaint: "title" })`,
-      // with no positional args) or a plain object passed as a positional
-      // value (`Button("Go", "primary", { type: "link", url })` fills the
-      // `action` slot). The two differ in whether the call already covers
-      // every leading propsSchema slot before the object: only then is the
-      // object an extra argument that lang-core would drop as overflow.
-      // Report those undeclared keys for the compile entry (UNKNOWN_PROP) and
-      // leave the call text unchanged so every positional argument — and
-      // every source offset — stays intact.
-      if (onUnknownNamed && view === source && isNamedObjectOverflow(trimmed.length - 1, entries.map(entry => entry.key), props)) {
-        const unknownKeys = entries.filter(entry => !props.includes(entry.key)).map(entry => entry.key);
-        if (unknownKeys.length > 0) onUnknownNamed({ component: name, offset: last.start, keys: unknownKeys });
+
+    // Classify arguments by source range first; nested calls are scanned only
+    // once the call is known to be rewritten, so an unchanged call never
+    // reports its children's unknown named props twice.
+    const positionalRanges: { start: number; end: number }[] = [];
+    const named: { key: string; start: number; end: number }[] = [];
+    let changed = false;
+    const resolveKey = (key: string): string | undefined => props.includes(key) ? key : propAlias(name, key);
+    for (let index = 0; index < trimmed.length; index++) {
+      const arg = trimmed[index]!;
+      const isObject = view[arg.start] === '{' && view[arg.end - 1] === '}' && matchBracketIn(view, arg.start, arg.end) === arg.end;
+      if (isObject) {
+        const entries = view === source ? objectEntries(arg.start, arg.end - 1) : objectEntriesIn(view, arg.start, arg.end - 1);
+        if (entries && entries.length > 0 && entries.every(entry => resolveKey(entry.key) !== undefined)) {
+          for (const entry of entries) {
+            named.push({ key: resolveKey(entry.key)!, start: entry.valueStart, end: entry.valueEnd });
+          }
+          changed = true;
+          continue;
+        }
+        // An object that names props the component does not declare is either
+        // a typo in a named object or a plain positional value (Button action).
+        if (entries && entries.length > 0 && index === trimmed.length - 1) {
+          if (onUnknownNamed && view === source && isNamedObjectOverflow(trimmed.length - 1, entries.map(entry => entry.key), props)) {
+            const unknownKeys = entries.filter(entry => !props.includes(entry.key)).map(entry => entry.key);
+            if (unknownKeys.length > 0) onUnknownNamed({ component: name, offset: mapOffset(arg.start), keys: unknownKeys });
+          }
+          return null;
+        }
+      } else {
+        const text = view.slice(arg.start, arg.end);
+        const namedMatch = /^([A-Za-z_$][A-Za-z0-9_$]*)\s*(?:=|:)\s*(?!=|>)[ \t]*([\s\S]+)$/d.exec(text);
+        if (namedMatch && namedMatch.indices) {
+          const key = namedMatch[1]!;
+          const resolvedKey = resolveKey(key);
+          if (resolvedKey !== undefined) {
+            const valueRange = namedMatch.indices[2]!;
+            named.push({ key: resolvedKey, start: arg.start + valueRange[0], end: arg.start + valueRange[1] });
+            changed = true;
+            continue;
+          }
+        }
+        if (text.trim() === 'undefined') changed = true;
       }
-      return null;
+      positionalRanges.push(arg);
     }
-    // Positional args map onto the leading propsSchema slots in order.
-    const slots: string[] = trimmed.slice(0, -1).map(r => scanView(view, r.start, r.end));
-    if (slots.length > props.length) return null;
-    for (const entry of entries) {
-      const index = props.indexOf(entry.key);
+    if (!changed) return null;
+    if (positionalRanges.length > order.length) return null;
+    const scanValue = (start: number, end: number): string => {
+      const raw = view.slice(start, end);
+      return raw.trim() === 'undefined' ? 'null' : scanView(view, start, end);
+    };
+    const slots: string[] = positionalRanges.map(range => scanValue(range.start, range.end));
+    for (const entry of named) {
+      const index = order.indexOf(entry.key);
       if (index < 0) return null;
       // The prop was given both positionally and by name: leave it to the
       // validator to flag the duplicate rather than guessing a winner.
       if (index < slots.length && slots[index] !== 'null') return null;
-      const value = scanView(view, entry.valueStart, entry.valueEnd);
       while (slots.length <= index) slots.push('null');
-      slots[index] = value;
+      slots[index] = scanValue(entry.start, entry.end);
     }
-    while (slots.length > 0 && slots[slots.length - 1] === 'null' && !(spec.propsSchema.required ?? []).includes(props[slots.length - 1]!)) {
+    while (slots.length > 0 && slots[slots.length - 1] === 'null' && !(spec.propsSchema.required ?? []).includes(order[slots.length - 1]!)) {
       slots.pop();
     }
     rewritten = true;

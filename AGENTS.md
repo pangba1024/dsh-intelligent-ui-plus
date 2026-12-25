@@ -16,8 +16,9 @@ arguments), unless a decision record explicitly asks for it.
 native components, inline `iui` fences + turn-tail fallback, durable SQLite
 Artifact/Revision storage, optimistic state, minimal read-only DataRef, native
 confirmation, security baseline and evaluation harness are implemented and tested.
-Live DSH Web verification and the real `deepseek-flash` acceptance run are still
-pending and must be recorded truthfully. `ui_widget` and `ui_edit` are **not**
+Live DSH Web verification (isolated `DSH_HOME`, mock provider) and the real
+`deepseek-flash` smoke + 40×3 acceptance run passed on 2026-12-25; metrics and
+residual failures are recorded truthfully in the M1 execution plan. `ui_widget` and `ui_edit` are **not**
 implemented or registered; the Widget channel code path stays off by default and no
 widget iframe is created. Do not claim a capability beyond what is implemented and
 tested.
@@ -26,6 +27,7 @@ tested.
 
 - `internal-docs/README.md` — research summary and confirmed decisions.
 - `internal-docs/04-plugin-design.md` — architecture and protocol.
+- `internal-docs/09-dsh-plugin-debugging.md` — reusable DSH Web live-debugging and real-model evaluation playbook.
 - `internal-docs/05-roadmap-validation.md` — milestones and acceptance.
 - `internal-docs/06-decisions-and-absorption.md` — why the design is what it is.
 - `internal-docs/08-review-absorption.md` — external review P0/P1 absorption.

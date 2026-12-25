@@ -81,14 +81,55 @@ Keep a Changelog; versions use Semantic Versioning.
 - Published package `files` includes `docs/`.
 - Accordion panels stay rendered (hidden when closed) so `aria-controls` always resolves;
   `parseExprSource` rejects expressions over 2000 characters.
+- Native bridge `prompt.send` dispatch is asynchronous and goes through DSH's
+  `sessionController.prompt` (looked up with `ctx.get`, so cold sessions without a live
+  Agent resume instead of failing); it falls back to a live Agent's `followup`, and a
+  rejected dispatch maps to `TARGET_STALE`.
+
+### Changed — M1 real-model hardening (G4)
+
+- `ParseGuard` DSL pre-rewrite now accepts named argument forms real models emit:
+  leading or trailing `{ ... }` prop objects, `key=value` and `key: value` arguments,
+  positional arguments mapped in actual DSL slot order, bare `undefined` as `null`, and
+  common Chart/Table aliases. String literals are normalized before parsing: triple-quoted
+  strings, raw newlines/tabs inside standard strings, over-escaped quotes (`\\"`),
+  bracket-quoted keys, and unquoted multi-word object keys.
+- Compiler normalization now materializes literal AST values and deterministically adapts
+  common model shapes: Text `weight`/`variant` fallback to `tone`, swapped Card
+  `title`/`children`, Choice string options to Text references (Tabs/Accordion string
+  content to Markdown references), Table column descriptors/row arrays/derived columns/
+  `caption` via `title`/`defaultSort`/non-tool `dataRef`, Chart kind aliases and Chart.js
+  `{labels, datasets}` flattened to row objects (or Chart `dataRef` moved to `title`), and
+  a lone non-container root wrapped in `Stack`.
+- Catalog signatures describe hidden node-reference slots as `ComponentRef`; Choice
+  options document references rather than plain strings.
+- `ui_render` system prompt and tool description clarify routing boundaries (plain prose,
+  Markdown tables, snippets vs. code panels), choose `profile: "full"` when mixing
+  components across profiles, use only declared props, call the tool instead of printing
+  its arguments as JSON, send a complete program on the first call, and emit the exact
+  inline `iui` fence after success.
+
+### Fixed
+
+- Turn-tail rendering skips `already-mounted` entries whose widget was mounted by an
+  inline `iui` fence, so reloading or reopening a session no longer shows a stray
+  "already displayed above" pointer note under an inline widget.
 
 ### Notes
 
-- M1 Preview implementation is complete and unit-tested; live DSH Web verification and
-  the real `deepseek-flash` acceptance/smoke run (requires `DEEPSEEK_API_KEY`) have not
-  been executed in this environment and are tracked in the M1 plan. Deterministic mock
-  evaluation passes all three M1 gates (first-pass parameter validity 96.4%, routing
-  pairs 100%, artifact visibility 100%).
+- M1 Preview implementation is complete and unit-tested. Live DSH Web behavior was
+  verified against a source-launched DSH Web (`0.3.0-rc.2`) using an isolated
+  `DSH_HOME` and a mock OpenAI-compatible provider (inline fence mount, raw-DSL
+  fallback, tail placement, invalid-program rejection, plain answers, stop during
+  streaming, tool-step collapse/reopen, mid-stream reload and session-switch recovery,
+  Host restart persistence, cross-session denial, and confirmed bridge prompts). The
+  real `deepseek-flash` acceptance (`npm run smoke:m1` and `npm run eval:real`) passed
+  all three M1 gates on 2026-12-25: smoke 12 cases (first-pass parameter validity 100%,
+  routing pairs 100%, artifact visibility 100%), 40×3 full run (76/84=90.5% first-pass,
+  35/36=97.2% routing pairs, 83/84=98.8% artifact visibility, 58/60 token correctness,
+  154/156 route accuracy; 10 residual failures and Wilson half-width >5pp CI warnings
+  recorded in `coverage/eval/`). Deterministic mock evaluation also passes all three
+  gates (96.4%, 100%, 100%).
 - Widget channel remains off by default; `ui_widget`, `ui_edit`, editing UI, fork/template
   flows, export pipelines, PiP, `Image`/`Diff` and MCP Apps compatibility are not part
   of v0.1.

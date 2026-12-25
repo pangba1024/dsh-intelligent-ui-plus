@@ -325,8 +325,16 @@ export function IuiTurnTail(props: TurnTailProps): any {
   }, [api, sessionId, turnId]);
 
   if (!sessionId || !turnId || !response || response.entries.length === 0) return null;
+  // An inline artifact already mounted by its `iui` fence stays in the message
+  // body; the turn tail must not re-present it (only a short pointer is shown
+  // by the fence itself on duplicates). `already-mounted` entries whose first
+  // mount was the turn tail (tail/document placements and fallbacks) still
+  // render so reopening/collapsing keeps them visible.
+  const entries = response.entries.filter(entry =>
+    !(entry.kind === 'already-mounted' && entry.mount === 'fence'));
+  if (entries.length === 0) return null;
   const nodes: any[] = [];
-  for (const entry of response.entries) {
+  for (const entry of entries) {
     if (!entry.widget) continue;
     nodes.push(h(WidgetHost, {
       key: `${entry.widgetId}:${entry.kind}`,

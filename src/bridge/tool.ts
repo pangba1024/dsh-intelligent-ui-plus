@@ -75,9 +75,9 @@ export const RENDER_TOOL_OUTPUT_SCHEMA: Record<string, unknown> = Object.freeze(
 
 const DESCRIPTION = [
   'Render a durable interactive native UI artifact in DSH Web (14 native components: Stack, Grid, Card, Text, Markdown, Code, Table, Chart, Form, Button, Choice, Timeline, Tabs, Accordion).',
-  'Use for structured or interactive answers (tables, charts, forms, calculators, comparisons, timelines); keep ordinary conversation in plain text.',
-  'Pass a complete program in `program` (OpenUI DSL or JSON tree) — never HTML, JavaScript or CSS; widgets are disabled.',
-  'For placement "inline", after success include one closed fenced block labeled iui whose body is exactly the returned pinned ref (e.g. iui:art_xxx@r1); never invent tokens. Missing/wrong tokens fall back to the turn tail.',
+  'Use for structured or interactive answers (tables, charts, forms, calculators, comparisons, timelines); keep ordinary conversation, prose explanations, Markdown-table requests, snippet/SQL/command requests (unless a code panel/copyable panel/line numbers is requested — then use Code), and HTML/3D/WebGL/image pages in plain Markdown — do not wrap page code in a Code artifact.',
+  'Use only props declared in the catalog signatures (optional props in the trailing object); never invent props or extra positional args. Call this tool itself — never print the tool arguments/program as JSON or a Markdown block in your reply. Pass a complete program in `program` (OpenUI DSL or JSON tree) on the first call, with no empty placeholder Table/Chart/Form; retry only after ok:false. Never HTML, JavaScript or CSS; widgets are disabled. Root must be a container (Stack/Grid/Card/Tabs/Accordion). Chart data is an array of row objects, not Chart.js labels/datasets; ComponentRef props take component references (statement ids or inline calls).',
+  'For placement "inline", after success you MUST include one closed fenced block labeled iui whose body is exactly the returned pinned ref (e.g. iui:art_xxx@r1); never invent tokens and never write an iui fence without a successful call. Missing/wrong tokens fall back to the turn tail.',
   'On ok:false read errors/fixes, fix the program and retry at most once; otherwise answer in plain Markdown without an iui fence.',
 ].join(' ');
 

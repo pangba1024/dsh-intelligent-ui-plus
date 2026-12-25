@@ -49,6 +49,9 @@ export function describeType(schema: JsonSchema): string {
   if (schema.anyOf) return schema.anyOf.map(branch => describeType(branch)).join(' | ');
   switch (schema.type) {
     case 'string':
+      // Hidden node-reference slots hold component references (a statement id
+      // like `optA`, or an inline component call), not literal strings.
+      if (schema['x-dsl'] === 'hidden') return 'ComponentRef';
       return schema.enum ? schema.enum.map(value => JSON.stringify(value)).join(' | ') : 'string';
     case 'number':
     case 'integer':

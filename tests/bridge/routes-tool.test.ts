@@ -97,13 +97,13 @@ describe('ui_render ToolDefinition', () => {
 });
 
 describe('HTTP routes (handleRoute + node adapter)', () => {
-  it('enforces owner-only access, methods, JSON bodies and error status mapping', () => {
+  it('enforces owner-only access, methods, JSON bodies and error status mapping', async () => {
     const service = makeService();
-    const nonOwner = handleRoute(service, { method: 'GET', path: ROUTES.status, query: {}, body: undefined, peerOwner: false });
+    const nonOwner = await handleRoute(service, { method: 'GET', path: ROUTES.status, query: {}, body: undefined, peerOwner: false });
     expect(nonOwner.status).toBe(403);
     expect(nonOwner.body).toMatchObject({ ok: false, error: { code: 'DENIED' } });
 
-    const status = handleRoute(service, { method: 'GET', path: ROUTES.status, query: { sessionId: 's1' }, body: undefined, peerOwner: true });
+    const status = await handleRoute(service, { method: 'GET', path: ROUTES.status, query: { sessionId: 's1' }, body: undefined, peerOwner: true });
     expect(status.status).toBe(200);
     expect(status.body).toMatchObject({
       ok: true, enabled: true, inline: true, enableWidget: false,
@@ -111,42 +111,42 @@ describe('HTTP routes (handleRoute + node adapter)', () => {
     });
     expect((status.headers as Record<string, string>)['cache-control']).toBe('no-store');
 
-    const method = handleRoute(service, { method: 'GET', path: ROUTES.fence, query: {}, body: undefined, peerOwner: true });
+    const method = await handleRoute(service, { method: 'GET', path: ROUTES.fence, query: {}, body: undefined, peerOwner: true });
     expect(method.status).toBe(405);
-    const badBody = handleRoute(service, { method: 'POST', path: ROUTES.fence, query: {}, body: [], peerOwner: true });
+    const badBody = await handleRoute(service, { method: 'POST', path: ROUTES.fence, query: {}, body: [], peerOwner: true });
     expect(badBody.status).toBe(400);
-    const missingSession = handleRoute(service, { method: 'POST', path: ROUTES.fence, query: {}, body: { content: 'x' }, peerOwner: true });
+    const missingSession = await handleRoute(service, { method: 'POST', path: ROUTES.fence, query: {}, body: { content: 'x' }, peerOwner: true });
     expect(missingSession.status).toBe(400);
-    const unknown = handleRoute(service, { method: 'GET', path: '/api/iui-plus/nope', query: {}, body: undefined, peerOwner: true });
+    const unknown = await handleRoute(service, { method: 'GET', path: '/api/iui-plus/nope', query: {}, body: undefined, peerOwner: true });
     expect(unknown.status).toBe(404);
 
     const tool = createRenderTool(service);
-    return tool.execute({ program: tableDsl, profile: 'data' }, { agent: { id: 's1' }, callId: 'c1' }).then((rendered) => {
+    return tool.execute({ program: tableDsl, profile: 'data' }, { agent: { id: 's1' }, callId: 'c1' }).then(async (rendered) => {
       if (!rendered.ok) throw new Error('expected render');
-      const fence = handleRoute(service, {
+      const fence = await handleRoute(service, {
         method: 'POST', path: ROUTES.fence, query: {},
         body: { sessionId: 's1', content: rendered.ref }, peerOwner: true,
       });
       expect(fence.status).toBe(200);
       expect(fence.body).toMatchObject({ kind: 'mount', widgetId: rendered.widgetId });
 
-      const widget = handleRoute(service, {
+      const widget = await handleRoute(service, {
         method: 'GET', path: ROUTES.widget, query: { sessionId: 's1', widgetId: rendered.widgetId }, body: undefined, peerOwner: true,
       });
       expect(widget.status).toBe(200);
       expect(widget.body).toMatchObject({ ok: true, widget: { widgetId: rendered.widgetId } });
-      const crossWidget = handleRoute(service, {
+      const crossWidget = await handleRoute(service, {
         method: 'GET', path: ROUTES.widget, query: { sessionId: 's2', widgetId: rendered.widgetId }, body: undefined, peerOwner: true,
       });
       expect(crossWidget.status).toBe(403);
 
-      const stateGet = handleRoute(service, {
+      const stateGet = await handleRoute(service, {
         method: 'POST', path: ROUTES.stateGet, query: {}, body: { sessionId: 's1', artifactId: rendered.artifactId }, peerOwner: true,
       });
       expect(stateGet.status).toBe(200);
       expect(stateGet.body).toMatchObject({ ok: true, bucket: { stateVersion: 1 } });
 
-      const patchOk = handleRoute(service, {
+      const patchOk = await handleRoute(service, {
         method: 'POST', path: ROUTES.statePatch, query: {},
         body: { sessionId: 's1', artifactId: rendered.artifactId, patch: { $x: 1 }, stateVersion: 1, revisionBase: 1 },
         peerOwner: true,
@@ -154,7 +154,7 @@ describe('HTTP routes (handleRoute + node adapter)', () => {
       expect(patchOk.status).toBe(200);
       expect(patchOk.body).toMatchObject({ ok: true, bucket: { stateVersion: 2, value: { $x: 1 } } });
 
-      const conflict = handleRoute(service, {
+      const conflict = await handleRoute(service, {
         method: 'POST', path: ROUTES.statePatch, query: {},
         body: { sessionId: 's1', artifactId: rendered.artifactId, patch: { $x: 2 }, stateVersion: 1, revisionBase: 1 },
         peerOwner: true,
@@ -164,7 +164,7 @@ describe('HTTP routes (handleRoute + node adapter)', () => {
         ok: false, error: { code: 'STATE_CONFLICT', currentStateVersion: 2, currentRevisionBase: 1 },
       });
 
-      const intentUnconfirmed = handleRoute(service, {
+      const intentUnconfirmed = await handleRoute(service, {
         method: 'POST', path: ROUTES.intent, query: {},
         body: { sessionId: 's1', artifactId: rendered.artifactId, widgetId: rendered.widgetId, kind: 'prompt.send', text: 'Hi' },
         peerOwner: true,
@@ -172,7 +172,7 @@ describe('HTTP routes (handleRoute + node adapter)', () => {
       expect(intentUnconfirmed.status).toBe(403);
       expect(intentUnconfirmed.body).toMatchObject({ ok: false, error: { code: 'DENIED' } });
 
-      const tail = handleRoute(service, {
+      const tail = await handleRoute(service, {
         method: 'POST', path: ROUTES.turnTail, query: {}, body: { sessionId: 's1', turnId: 0 }, peerOwner: true,
       });
       expect(tail.status).toBe(200);
@@ -225,6 +225,49 @@ describe('HTTP routes (handleRoute + node adapter)', () => {
 
     const badShape = await invoke({ method: 'POST', url: ROUTES.fence, body: '[]', peer: { principal: { kind: 'owner' } } });
     expect(badShape.status).toBe(400);
+  });
+
+  it('awaits asynchronous Host dispatch through the node adapter (cold-session resume)', async () => {
+    let resolveDispatch!: (value: boolean) => void;
+    const service = makeService({
+      dispatchPrompt: () => new Promise<boolean>((resolve) => { resolveDispatch = resolve; }),
+    });
+    const handler = createWebHandler(service);
+    const tool = createRenderTool(service);
+    const rendered = await tool.execute({ program: tableDsl, profile: 'data' }, { agent: { id: 's1' }, callId: 'c1' });
+    if (!rendered.ok) throw new Error('expected render');
+
+    const body = JSON.stringify({
+      sessionId: 's1', artifactId: rendered.artifactId, widgetId: rendered.widgetId,
+      kind: 'prompt.send', text: 'Resume', confirmed: true,
+    });
+    const invoke = async () => {
+      const chunks = [Buffer.from(body, 'utf8')];
+      const req = {
+        method: 'POST',
+        url: ROUTES.intent,
+        async *[Symbol.asyncIterator]() { for (const chunk of chunks) yield chunk; },
+      };
+      let status = 0;
+      let ended = '';
+      const res = {
+        get statusCode() { return status; },
+        set statusCode(value: number) { status = value; },
+        setHeader() {},
+        end(payload?: string) { ended = payload ?? ''; },
+      };
+      await handler(req as never, res as never, { principal: { kind: 'owner' } } as never);
+      return { status, json: ended ? JSON.parse(ended) as unknown : undefined };
+    };
+
+    const pending = invoke();
+    for (let i = 0; i < 50 && typeof resolveDispatch !== 'function'; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 1));
+    }
+    resolveDispatch(true);
+    const ok = await pending;
+    expect(ok.status).toBe(200);
+    expect(ok.json).toEqual({ ok: true, status: 'dispatched' });
   });
 });
 
@@ -386,6 +429,57 @@ describe('Host plugin apply() wiring', () => {
     });
 
     // Disposal closes the database cleanly.
+    for (const dispose of captured.disposers) dispose();
+  });
+
+  it('prefers sessionController.prompt (resumes cold sessions) over direct Agent.followup', async () => {
+    const storagePath = tempPath();
+    const { ctx, captured } = mockContext('s1');
+    const prompted: Record<string, unknown>[] = [];
+    (ctx as Record<string, unknown>).sessionController = {
+      async prompt(request: Record<string, unknown>) { prompted.push(request); },
+    };
+    host.apply(ctx, { storagePath });
+    const route = captured.routes[0]!;
+    const tool = captured.tools.get('ui_render')!;
+    const rendered = await tool.execute({ program: tableDsl, profile: 'data' }, { agent: { id: 's1' }, callId: 'c1' });
+    if (!rendered.ok) throw new Error('expected render');
+
+    const intent = await invokeRoute(route, {
+      method: 'POST', url: ROUTES.intent,
+      body: { sessionId: 's1', artifactId: rendered.artifactId, widgetId: rendered.widgetId, kind: 'prompt.send', text: '  Resume and send  ', confirmed: true },
+    });
+    expect(intent.status).toBe(200);
+    expect(intent.json).toEqual({ ok: true, status: 'dispatched' });
+    expect(captured.followups).toHaveLength(0);
+    expect(prompted).toHaveLength(1);
+    expect(prompted[0]).toMatchObject({
+      sessionId: 's1', mode: 'queue', content: [{ type: 'text', text: 'Resume and send' }],
+    });
+    expect(prompted[0]!.requestId).toMatch(/^iui-bridge-/);
+
+    for (const dispose of captured.disposers) dispose();
+  });
+
+  it('returns TARGET_STALE when sessionController.prompt rejects (writer held / not found)', async () => {
+    const storagePath = tempPath();
+    const { ctx, captured } = mockContext('s1');
+    (ctx as Record<string, unknown>).sessionController = {
+      async prompt() { throw new Error('session/writer-held'); },
+    };
+    host.apply(ctx, { storagePath });
+    const route = captured.routes[0]!;
+    const tool = captured.tools.get('ui_render')!;
+    const rendered = await tool.execute({ program: tableDsl, profile: 'data' }, { agent: { id: 's1' }, callId: 'c1' });
+    if (!rendered.ok) throw new Error('expected render');
+
+    const intent = await invokeRoute(route, {
+      method: 'POST', url: ROUTES.intent,
+      body: { sessionId: 's1', artifactId: rendered.artifactId, widgetId: rendered.widgetId, kind: 'prompt.send', text: 'Hi', confirmed: true },
+    });
+    expect(intent.status).toBe(409);
+    expect(intent.json).toMatchObject({ ok: false, error: { code: 'TARGET_STALE' } });
+
     for (const dispose of captured.disposers) dispose();
   });
 });

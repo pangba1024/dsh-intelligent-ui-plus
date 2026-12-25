@@ -14,7 +14,7 @@
 import Schema from '@deepseek-ai/schemastery';
 import { PLUGIN_NAME } from './shared/constants';
 import { ROUTE_PREFIX } from './shared/wire';
-import { IuiService, newMessageId, type IuiServiceOptions } from './bridge/service';
+import { IuiService, newMessageId, newPromptRequestId, type IuiServiceOptions } from './bridge/service';
 import { createWebHandler } from './bridge/routes';
 import { createRenderTool } from './bridge/tool';
 import { DEFAULT_IUI_CONFIG } from './shared/config';
@@ -82,19 +82,86 @@ interface HostContextLike {
     }): unknown;
   };
   readonly agents?: { get?(sessionId: string): { followup?(message: unknown): void } | undefined };
+  /**
+   * DSH Web session controller (`sessionController` service). Its `prompt`
+   * resolves (and resumes when cold) the Session's Agent before admitting a
+   * user prompt — the same path the Web composer uses. Structural shape only:
+   * the reference package is not a dependency of this plugin.
+   */
+  readonly sessionController?: {
+    prompt?(request: {
+      readonly requestId: string;
+      readonly sessionId: string;
+      readonly mode: 'queue' | 'steer';
+      readonly content: readonly { readonly type: 'text'; readonly text: string }[];
+    }, signal: AbortSignal): Promise<unknown>;
+  };
   readonly get?: (name: string) => unknown;
   readonly effect?: (fn: () => unknown, label?: string) => unknown;
   readonly on?: (event: string, listener: (...args: unknown[]) => void) => unknown;
   readonly inject?: (deps: string[], callback: (ctx: HostContextLike) => void) => unknown;
 }
 
+/**
+ * Look up a DSH service without depending on it in `inject`. Cordis throws when
+ * a plugin reads an undeclared service as a property (`ctx.sessionController`),
+ * so `ctx.get(name)` is the supported lookup; plain property access remains a
+ * fallback for unit-test doubles that provide services directly.
+ */
+function lookupService(ctx: HostContextLike, name: string): unknown {
+  if (typeof ctx.get === 'function') {
+    try {
+      const service = ctx.get(name);
+      if (service !== undefined) return service;
+    } catch { /* service unavailable */ }
+  }
+  try {
+    return (ctx as unknown as Record<string, unknown>)[name];
+  } catch {
+    return undefined;
+  }
+}
+
 function createService(ctx: HostContextLike, config: Partial<import('./shared/config').IuiPluginConfig>): IuiService {
-  const resolveAgents = () => ctx.agents ?? (typeof ctx.get === 'function' ? ctx.get('agents') as HostContextLike['agents'] : undefined);
+  const resolveAgents = () => lookupService(ctx, 'agents') as HostContextLike['agents'];
+  const resolveSessionController = () => lookupService(ctx, 'sessionController') as HostContextLike['sessionController'];
   const options: IuiServiceOptions = {
     // Widget channel is fail-closed in v0.1 regardless of the config flag.
     config: { ...config, enableWidget: false },
-    dispatchPrompt: (sessionId, text) => {
-      const agents = resolveAgents();
+    dispatchPrompt: async (sessionId, text) => {
+      // Preferred path (real DSH Web): the session controller resolves the live
+      // Agent or resumes a cold Session (reference `SessionController.prompt` →
+      // `resolveAgent` → `commands.prompt`), then admits the prompt through the
+      // same inbox path as the Web composer. A session that is not currently
+      // open in the browser has no live Agent in `ctx.agents`, so this resume
+      // step is required for bridge prompts from a reopened/background session.
+      let controller: HostContextLike['sessionController'];
+      try {
+        controller = resolveSessionController();
+      } catch {
+        return false;
+      }
+      if (controller && typeof controller.prompt === 'function') {
+        try {
+          await controller.prompt({
+            requestId: newPromptRequestId(),
+            sessionId,
+            mode: 'queue',
+            content: [{ type: 'text', text }],
+          }, new AbortController().signal);
+          return true;
+        } catch {
+          return false;
+        }
+      }
+      // Fallback for hosts without the session-controller service (and unit
+      // test doubles): deliver to a live Agent directly.
+      let agents: HostContextLike['agents'];
+      try {
+        agents = resolveAgents();
+      } catch {
+        return false;
+      }
       const agent = agents && typeof agents.get === 'function' ? agents.get(sessionId) : undefined;
       if (!agent || typeof agent.followup !== 'function') return false;
       try {
