@@ -90,9 +90,7 @@ pnpm dsh web
 `pnpm dsh` runs the source launcher and uses the built artifacts. Rebuild this
 plugin (`npm run build` / `npm run check`) after each change, then restart or
 reload the DSH Web profile. For isolated verification, point `DSH_HOME` at a
-temporary directory so your daily DSH profile and data are not touched. The
-machine-specific checkout path and version live in
-`internal-docs/07-local-environment.md` (not published).
+temporary directory so your daily DSH profile and data are not touched. 
 
 ## Usage (v0.1 Preview)
 
@@ -173,4 +171,4 @@ internal-docs/          Research and design docs (not published)
 
 ## License
 
-MIT. See `LICENSE` and `NOTICE`.
+MITNC-1.0. See `LICENSE` and `NOTICE`.
