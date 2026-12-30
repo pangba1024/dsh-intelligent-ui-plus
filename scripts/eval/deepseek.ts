@@ -325,11 +325,17 @@ export class DeepSeekModelClient implements EvalModelClient {
       stream: true,
       system: context.systemPrompt,
       messages: context.messages,
-      tools: [{
-        name: context.tool.name,
-        description: context.tool.description,
-        input_schema: context.tool.inputSchema,
-      }],
+      // Edit turns expose both ui_render and ui_edit so the model can choose ui_edit for an <iui-edit> envelope.
+      tools: context.editTool
+        ? [
+          { name: context.tool.name, description: context.tool.description, input_schema: context.tool.inputSchema },
+          { name: context.editTool.name, description: context.editTool.description, input_schema: context.editTool.inputSchema },
+        ]
+        : [{
+          name: context.tool.name,
+          description: context.tool.description,
+          input_schema: context.tool.inputSchema,
+        }],
       thinking: { type: 'disabled' },
     };
 

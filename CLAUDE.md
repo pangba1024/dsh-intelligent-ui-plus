@@ -23,9 +23,12 @@ file before changing behaviour.
     assumption depends on it.
 - DSH Web client uses React 19 (`react`, `react-dom`, `react/jsx-runtime` are platform
   modules seeded by the shell — see `PLATFORM_MODULES` in `scripts/build.mjs`). DSH
-  bundles zod 4.6.x; IUI+ does not depend on zod today. Do not add zod (or another heavy
-  dependency) without asking first; props schemas should use in-repo JSON Schema
-  descriptions unless a decision record says otherwise.
+  bundles zod 4.6.x. IUI+ declares `zod` `^4.6.7` as a **build-time devDependency**
+  only because the bundled `@openuidev/lang-core` imports `zod/v4`; `scripts/build.mjs`
+  bundles it into `lib/index.js` and fails if zod is a runtime/peer dependency or left
+  external. Never expose zod as an install-time dependency; props schemas still use
+  in-repo JSON Schema descriptions. Do not add other heavy dependencies without asking
+  first.
 - `internal-docs/` is git-ignored, local-only and not published. When you need the
   "why", read `internal-docs/04-plugin-design.md` and `08-review-absorption.md`; when you
   need to debug/verify against a running DSH Web or run real-model evaluation, follow
@@ -36,7 +39,8 @@ file before changing behaviour.
 
 **Route: protocol base + own convergence layer.** Streaming DSL parsing rides on
 `@openuidev/lang-core` (MIT, currently `1.3.0`, a devDependency bundled into the Host
-bundle). Own code lives in strict layers under `src/`:
+bundle) and its `zod` 4.6.x runtime (also a devDependency bundled at build time). Own
+code lives in strict layers under `src/`:
 
 | Layer | Directory | Owns | Must not |
 | --- | --- | --- | --- |
@@ -106,9 +110,10 @@ bundle). Own code lives in strict layers under `src/`:
 - Every behaviour change gets a Vitest test in `tests/` (table-driven for parser/state
   edge cases). Parser edge cases: truncated statements, repeated lines, forward refs,
   unknown components/functions, oversized expressions, invalid `dataRef`.
-- Keep Host runtime dependencies external in `scripts/build.mjs`; add client platform
-  imports only to `PLATFORM_MODULES` when the DSH shell actually seeds them (verify in
-  the reference checkout).
+- Keep Host runtime dependencies external in `scripts/build.mjs`; build-time
+  devDependencies used by the Host bundle (`@openuidev/lang-core`, `zod`) stay bundled.
+  Add client platform imports only to `PLATFORM_MODULES` when the DSH shell actually
+  seeds them (verify in the reference checkout).
 - No install scripts: never add `prepare` or `postinstall`.
 - English docs first (user-facing Quick start/usage); Chinese translation only after
   feature freeze. Update `CHANGELOG.md` and the relevant `internal-docs/` record when

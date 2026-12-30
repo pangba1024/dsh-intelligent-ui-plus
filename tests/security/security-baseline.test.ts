@@ -90,7 +90,7 @@ describe('security baseline: source and package guardrails', () => {
     expect(stripped('src/core')).not.toMatch(/from\s+['"]react['"]/);
   });
 
-  it('package has no install scripts, no zod dependency and keeps lang-core bundled', () => {
+  it('package has no install scripts and keeps lang-core and zod as bundled build-time devDependencies', () => {
     const pkg = JSON.parse(readFileSync('package.json', 'utf8')) as {
       scripts?: Record<string, string>;
       dependencies?: Record<string, string>;
@@ -103,7 +103,7 @@ describe('security baseline: source and package guardrails', () => {
     expect(scripts.preinstall).toBeUndefined();
     expect(scripts.install).toBeUndefined();
     expect(Object.keys(pkg.dependencies ?? {})).not.toContain('zod');
-    expect(Object.keys(pkg.devDependencies ?? {})).not.toContain('zod');
+    expect(pkg.devDependencies?.zod).toBe('^4.6.7');
     expect(Object.keys(pkg.peerDependencies ?? {})).not.toContain('zod');
     expect(pkg.dependencies?.['@openuidev/lang-core']).toBeUndefined();
     expect(pkg.devDependencies?.['@openuidev/lang-core']).toBeDefined();

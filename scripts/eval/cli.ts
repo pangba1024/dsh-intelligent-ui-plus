@@ -8,7 +8,7 @@
  */
 import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import { resolve, join } from 'node:path';
-import { M1_CASES, selectCases, type EvalCase } from './cases';
+import { M1_CASES, M2_CASES, selectCases, type EvalCase } from './cases';
 import {
   DEEPSEEK_DEFAULT_BASE_URL,
   DeepSeekModelClient,
@@ -35,6 +35,8 @@ export interface ParsedCliArgs {
   readonly outDir: string;
   readonly rescore: boolean;
   readonly rescorePath?: string;
+  readonly caseSet: 'm1' | 'm2';
+  readonly only?: readonly string[];
   readonly help: boolean;
 }
 
@@ -74,6 +76,8 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
   let outDir = resolve(process.cwd(), 'coverage', 'eval');
   let rescore = false;
   let rescorePath: string | undefined;
+  let caseSet: 'm1' | 'm2' = 'm1';
+  let only: string[] | undefined;
   let help = false;
 
   for (let i = 0; i < argv.length; i++) {
@@ -107,6 +111,21 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
       outDir = resolve(process.cwd(), next() ?? '');
     } else if (arg.startsWith('--out-dir=')) {
       outDir = resolve(process.cwd(), arg.slice('--out-dir='.length));
+    } else if (arg === '--only' || arg.startsWith('--only=')) {
+      const raw = arg === '--only' ? (next() ?? '') : arg.slice('--only='.length);
+      const ids = raw.split(',').map(part => part.trim()).filter(part => part.length > 0);
+      if (ids.length === 0) throw new Error('--only requires a comma-separated list of case ids');
+      only = [...(only ?? []), ...ids];
+    } else if (arg === '--m2') {
+      caseSet = 'm2';
+    } else if (arg === '--case-set') {
+      const value = next() ?? '';
+      if (value !== 'm1' && value !== 'm2') throw new Error(`--case-set requires m1 or m2 (got ${value})`);
+      caseSet = value;
+    } else if (arg.startsWith('--case-set=')) {
+      const value = arg.slice('--case-set='.length);
+      if (value !== 'm1' && value !== 'm2') throw new Error(`--case-set requires m1 or m2 (got ${value})`);
+      caseSet = value;
     } else if (arg === '--rescore') {
       rescore = true;
       const maybePath = argv[i + 1];
@@ -139,6 +158,8 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
     outDir,
     rescore,
     ...(rescorePath !== undefined ? { rescorePath } : {}),
+    caseSet,
+    ...(only !== undefined ? { only } : {}),
     help,
   };
 }
@@ -152,8 +173,11 @@ export function usageText(): string {
     'M1 Preview evaluation CLI',
     '  --stage mock|api|mock,api   stage(s) to run (default mock)',
     '  --repeat N                  repeats per case/endpoint (default 3)',
-    '  --smoke                     run the 10-case smoke subset',
+    '  --case-set m1|m2            case set: m1 = 40-case Preview gate, m2 = 60-case stable gate (default m1)',
+    '  --m2                        shorthand for --case-set m2',
+    '  --smoke                     run the smoke subset (12 cases for m1, 12 for m2)',
     '  --limit N                   run the first N cases (debugging)',
+    '  --only D1,D6,K5             run only the listed case ids',
     '  --model NAME                real model id (default deepseek-flash)',
     '  --base-url URL              Messages API base (default https://api.deepseek.com/anthropic)',
     '  --out-dir DIR               transcript/report output dir (default coverage/eval)',
@@ -246,10 +270,12 @@ export async function runCli(argv: readonly string[], io: CliIO = { env: process
 
   let cases: readonly EvalCase[];
   try {
-    cases = selectCases({
+    const selected = selectCases({
       ...(args.limit !== undefined ? { limit: args.limit } : {}),
       smoke: args.smoke,
+      caseSet: args.caseSet,
     });
+    cases = args.only !== undefined ? selected.filter(item => args.only!.includes(item.id)) : selected;
   } catch (error) {
     stderr(`eval: ${error instanceof Error ? error.message : String(error)}`);
     return { exitCode: 2, reports: [], transcripts: [], files: [], lines };
@@ -376,4 +402,4 @@ export async function runCli(argv: readonly string[], io: CliIO = { env: process
   return { exitCode, reports, transcripts, files, lines };
 }
 
-export { M1_CASES };
+export { M1_CASES, M2_CASES };

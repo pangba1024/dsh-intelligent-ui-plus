@@ -993,3 +993,220 @@ export { normalizeExpr };
 
 /** Marker export for cases where a prop is a dynamic expression rather than a literal. */
 export const DYNAMIC_VALUE = DYNAMIC;
+
+/* ---------------------------------------------------- IR-native validation */
+
+/**
+ * Validate an already-normalized catalog program (IR) WITHOUT recompiling it,
+ * so node ids and `@ref:`/`children` references stay exactly as edited
+ * (M2 re-validation after deterministic/block/patch edits). Runs the same
+ * reference graph, props, semantic and limit checks as `validateCompiled`.
+ */
+export function validateCatalogProgram(
+  program: CatalogProgram,
+  options: ValidateOptions,
+): ValidateOutcome {
+  const specs = new Map(options.components.map(spec => [spec.name, spec]));
+  const nodes = new Map<string, CompiledNode>();
+  const nodeIds = new Set<string>();
+  for (const node of program.nodes) {
+    nodes.set(node.id, {
+      id: node.id,
+      type: node.type,
+      ...(node.componentVersion !== undefined ? { componentVersion: node.componentVersion } : {}),
+      props: node.props as Record<string, unknown>,
+      ...(node.children !== undefined ? { children: [...node.children] } : {}),
+    });
+    nodeIds.add(node.id);
+  }
+  const statementIds = new Set<string>();
+  for (const node of program.nodes) statementIds.add(node.id);
+  const ctx: Vctx = {
+    errors: [], warnings: [], fixes: [],
+    nodes, specs, statementIds, options, nodeIds: new Set(nodeIds),
+  };
+  // 1. Root checks.
+  const root = program.nodes.find(node => node.id === program.root);
+  const rootSpec = root ? specOf(ctx, root.type) : undefined;
+  const rootAllowed = options.rootTypes ?? options.components.filter(spec => spec.children).map(spec => spec.name);
+  if (!root) {
+    ctx.errors.push({ code: 'DANGLING_REF', path: 'root', message: `root node "${program.root}" does not exist` });
+  } else if (rootSpec && !rootAllowed.includes(root.type)) {
+    ctx.errors.push({
+      code: 'TYPE_MISMATCH', path: 'root', component: root.type,
+      message: `root must be a container (${rootAllowed.join(', ')}), got ${root.type}`,
+      expected: rootAllowed.join(' | '), got: root.type,
+      fix: `root = Stack([${root.type}(...)])`,
+    });
+  }
+  // 2. Reference graph: children, prop refs, cycles, reachability, duplicates.
+  checkIrReferences(ctx, program);
+  // 3. Unknown components + per-node props/semantic checks.
+  for (const node of program.nodes) {
+    if (node.type === DYNAMIC_CHILD_TYPE) { checkNode(ctx, node, program); continue; }
+    if (!specOf(ctx, node.type)) {
+      const available = [...new Set([...specs.keys(), ...options.components.map(spec => spec.name)])];
+      ctx.errors.push({ code: 'UNKNOWN_COMPONENT', path: `nodes.${node.id}`, component: node.type, message: `unknown component "${node.type}"`, got: node.type, available, fix: `use one of: ${available.join(', ')}` });
+      continue;
+    }
+    // Ref-like prop slots hold `@ref:<id>` markers in the IR; skip the schema
+    // check for those entries (the reference graph resolves them above).
+    const spec = specOf(ctx, node.type)!;
+    const properties = spec.propsSchema.properties ?? {};
+    const sanitized: CatalogNode = {
+      ...node,
+      props: sanitizeRefSlots(node.props, properties),
+    };
+    checkNode(ctx, sanitized, program);
+    // checkNode validated the IR id, but diagnostics for this node should use the real node id path.
+  }
+  // 4. Limits.
+  checkIrLimits(ctx, program);
+  return dedupe(ctx.errors, ctx.warnings, ctx.fixes);
+}
+
+/** Replace `@ref:<id>` markers in ref-like prop slots with their target id (a valid ref string for checkValue). */
+function sanitizeRefSlots(props: Readonly<Record<string, unknown>>, properties: Readonly<Record<string, JsonSchema>>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(props)) {
+    const schema = properties[key];
+    if (!schema || !isRefLikeSchema(schema) && !(schema.type === 'array' && schema.items && isRefLikeSchema(schema.items))) {
+      out[key] = value;
+      continue;
+    }
+    out[key] = stripRefMarkers(value);
+  }
+  return out;
+}
+
+function stripRefMarkers(value: unknown): unknown {
+  if (typeof value === 'string' && isRefMarker(value)) return value.slice(REF_PREFIX.length);
+  if (Array.isArray(value)) return value.map(stripRefMarkers);
+  if (isPlainObject(value)) {
+    const out: Record<string, unknown> = {};
+    for (const [key, item] of Object.entries(value)) out[key] = stripRefMarkers(item);
+    return out;
+  }
+  return value;
+}
+
+function checkIrReferences(ctx: Vctx, program: CatalogProgram): void {
+  const ids = new Set(program.nodes.map(node => node.id));
+  const edges = new Map<string, string[]>();
+  for (const node of program.nodes) edges.set(node.id, []);
+  const addEdge = (from: string, to: string): void => {
+    if (to === from) return;
+    edges.get(from)?.push(to);
+  };
+  const resolveRef = (from: string, rawRef: string, where: string): void => {
+    const target = ids.has(rawRef) ? rawRef : null;
+    if (target) {
+      addEdge(from, target);
+      return;
+    }
+    ctx.errors.push({
+      code: 'DANGLING_REF', path: `nodes.${from}.${where}`, message: `reference "${rawRef}" does not resolve to a component`, got: rawRef,
+      available: [...ids].filter(id => id !== rawRef).slice(0, 20),
+      fix: 'reference an existing node id or remove the reference',
+    });
+  };
+  for (const node of program.nodes) {
+    for (const child of node.children ?? []) {
+      if (isRefMarker(child)) resolveRef(node.id, child.slice(REF_PREFIX.length), 'children');
+      else if (ids.has(child)) addEdge(node.id, child);
+      else resolveRef(node.id, child, 'children');
+    }
+    // Ref-like prop slots: `@ref:<id>` markers (Choice options, Tabs/Accordion content).
+    const spec = specOf(ctx, node.type);
+    const properties = spec?.propsSchema.properties ?? {};
+    for (const [key, value] of Object.entries(node.props)) {
+      const schema = properties[key];
+      if (!schema) continue;
+      const refSlot = isRefLikeSchema(schema) || (schema.type === 'array' && schema.items ? isRefLikeSchema(schema.items) : false);
+      if (!refSlot) continue;
+      const visit = (entry: unknown): void => {
+        if (typeof entry === 'string' && isRefMarker(entry)) resolveRef(node.id, entry.slice(REF_PREFIX.length), `props.${key}`);
+        else if (Array.isArray(entry)) for (const item of entry) visit(item);
+        else if (isPlainObject(entry)) {
+          for (const [field, fieldValue] of Object.entries(entry)) {
+            if (typeof fieldValue === 'string' && isRefMarker(fieldValue)) resolveRef(node.id, fieldValue.slice(REF_PREFIX.length), `props.${key}.${field}`);
+          }
+        }
+      };
+      visit(value);
+    }
+  }
+  // Duplicate node ids.
+  const seenIds = new Set<string>();
+  for (const node of program.nodes) {
+    if (seenIds.has(node.id)) ctx.errors.push({ code: 'DUPLICATE_ID', path: `nodes.${node.id}`, message: `duplicate node id "${node.id}"`, fix: 'give every node a unique id' });
+    seenIds.add(node.id);
+  }
+  // Cycle detection + reachability (BFS from root over edges).
+  const state = new Map<string, 0 | 1 | 2>();
+  const stack: string[] = [];
+  const visitCycle = (id: string): void => {
+    const st = state.get(id);
+    if (st === 2) return;
+    if (st === 1) {
+      const at = stack.indexOf(id);
+      const cycle = [...stack.slice(at), id].join(' -> ');
+      ctx.errors.push({ code: 'CYCLE', path: `nodes.${id}`, message: `component reference cycle: ${cycle}`, fix: 'break the cycle so children form a tree' });
+      return;
+    }
+    state.set(id, 1);
+    stack.push(id);
+    for (const next of edges.get(id) ?? []) if (ids.has(next)) visitCycle(next);
+    stack.pop();
+    state.set(id, 2);
+  };
+  if (program.root && ids.has(program.root)) visitCycle(program.root);
+  const reachable = new Set<string>([program.root]);
+  const queue = [program.root];
+  while (queue.length > 0) {
+    const id = queue.shift()!;
+    for (const next of edges.get(id) ?? []) {
+      if (reachable.has(next)) continue;
+      reachable.add(next);
+      queue.push(next);
+    }
+  }
+  for (const node of program.nodes) {
+    if (!reachable.has(node.id)) {
+      ctx.warnings.push({ code: 'UNREACHABLE_STATEMENT', path: `nodes.${node.id}`, message: `node "${node.id}" is not reachable from root` });
+    }
+  }
+}
+
+function checkIrLimits(ctx: Vctx, program: CatalogProgram): void {
+  if (program.nodes.length > LIMITS.maxNodes) {
+    ctx.errors.push({ code: 'LIMIT_EXCEEDED', path: 'nodes', message: `program has ${program.nodes.length} nodes (max ${LIMITS.maxNodes})`, expected: `≤ ${LIMITS.maxNodes} nodes`, got: `${program.nodes.length}`, fix: 'split into multiple artifacts' });
+  }
+  const byId = new Map(program.nodes.map(node => [node.id, node]));
+  const visited = new Set<string>();
+  const walk = (id: string, depth: number): void => {
+    if (visited.has(id)) return;
+    visited.add(id);
+    if (depth > LIMITS.maxDepth) {
+      ctx.errors.push({ code: 'LIMIT_EXCEEDED', path: `nodes.${id}`, message: `nesting depth exceeds ${LIMITS.maxDepth}`, expected: `≤ ${LIMITS.maxDepth}`, got: `${depth}`, fix: 'split into multiple artifacts' });
+      return;
+    }
+    const node = byId.get(id);
+    for (const child of node?.children ?? []) {
+      if (!isRefMarker(child) && byId.has(child)) walk(child, depth + 1);
+    }
+  };
+  if (program.root) walk(program.root, 0);
+  for (const node of program.nodes) {
+    for (const [key, value] of Object.entries(node.props)) {
+      const len = textLikeLength(value);
+      if (len > LIMITS.maxText) {
+        ctx.errors.push({ code: 'LIMIT_EXCEEDED', path: `nodes.${node.id}.props.${key}`, component: node.type, message: `${node.type}.${key} is ${len} characters (max ${LIMITS.maxText})`, expected: `≤ ${LIMITS.maxText} chars`, got: `${len}`, fix: 'shorten the text or move long prose to Markdown' });
+      }
+    }
+  }
+  const bytes = new TextEncoder().encode(JSON.stringify(program)).length;
+  if (bytes > LIMITS.maxProgramBytes) {
+    ctx.errors.push({ code: 'LIMIT_EXCEEDED', path: 'program', message: `program is ${bytes} bytes (max ${LIMITS.maxProgramBytes})`, expected: `≤ ${LIMITS.maxProgramBytes} bytes`, got: `${bytes}` });
+  }
+}

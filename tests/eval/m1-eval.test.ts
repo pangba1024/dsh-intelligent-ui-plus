@@ -82,7 +82,7 @@ function toolCallEvents(text: string, call: { id: string; name: string; input: R
 describe('M1 evaluation case set', () => {
   it('has exactly 40 cases: A8 + B10 + C10 + E12 pairs covering 7 themes', () => {
     expect(M1_CASES).toHaveLength(40);
-    expect(caseCounts()).toEqual({ A: 8, B: 10, C: 10, E: 12 });
+    expect(caseCounts()).toEqual({ A: 8, B: 10, C: 10, D: 0, K: 0, E: 12 });
     const ids = M1_CASES.map(item => item.id);
     expect(new Set(ids).size).toBe(40);
     const eCases = M1_CASES.filter(item => item.category === 'E');

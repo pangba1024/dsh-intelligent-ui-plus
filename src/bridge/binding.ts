@@ -74,6 +74,13 @@ export interface RenderMount {
   readonly messageId: string | null;
   readonly turnId: string;
   readonly fenceIndex?: number;
+  /**
+   * Revision the instance rendered when a fence mounted it. A later edit or
+   * restore repoints the instance to a newer revision while the original
+   * message's pinned token stays at the old revision; comparing the two tells
+   * turnTail that the body token is stale and must fall back.
+   */
+  readonly mountedRevision?: number;
 }
 
 export type FenceBinding =
@@ -394,6 +401,7 @@ export class RenderBindingEngine {
       messageId: ctx.messageId ?? instance.messageId,
       turnId: ctx.turnId,
       fenceIndex: ctx.fenceIndex ?? 0,
+      mountedRevision: instance.revision,
     };
     this.state.mounts[instance.widgetId] = mount;
     return { kind: 'mount', widgetId: instance.widgetId, instance, token, mount };
@@ -411,6 +419,29 @@ export class RenderBindingEngine {
       if (instance.sessionId !== ctx.sessionId || instance.turnId !== ctx.turnId) continue;
       const existing = this.state.mounts[instance.widgetId];
       if (existing) {
+        // An inline instance was mounted by its original pinned fence token and later repointed
+        // to a newer revision (edit/restore). The old body token no longer matches the instance,
+        // so after a reload the fence cannot mount it; present it through the turn-tail fallback
+        // (same widgetId) instead of filtering it out as already-mounted.
+        if (existing.kind === 'fence' && existing.mountedRevision !== undefined && existing.mountedRevision !== instance.revision
+          && instance.placement === 'inline') {
+          const mount: RenderMount = {
+            widgetId: instance.widgetId,
+            kind: 'turnTail',
+            placement: instance.placement,
+            messageId: instance.messageId,
+            turnId: instance.turnId,
+          };
+          this.state.mounts[instance.widgetId] = mount;
+          entries.push({
+            kind: 'fallback',
+            widgetId: instance.widgetId,
+            instance,
+            mount,
+            reason: 'invalid-token',
+          });
+          continue;
+        }
         entries.push({ kind: 'already-mounted', widgetId: instance.widgetId, instance, mount: existing });
         continue;
       }
@@ -446,6 +477,25 @@ export class RenderBindingEngine {
 
   getInstance(widgetId: string): RenderInstance | undefined {
     return this.state.instances.find(instance => instance.widgetId === widgetId);
+  }
+
+  /**
+   * Point live RenderInstances of an artifact at the newest revision (after a
+   * committed edit/restore). Widget ids, placements, mounts and instance keys
+   * never change — only the pinned revision the instance renders. With a
+   * `sessionId`, only that session's instances are updated.
+   */
+  repointInstances(artifactId: string, revision: number, options: { readonly sessionId?: string; readonly onlyRevision?: number } = {}): number {
+    let changed = 0;
+    for (const instance of this.state.instances) {
+      if (instance.artifactId !== artifactId) continue;
+      if (options.sessionId !== undefined && instance.sessionId !== options.sessionId) continue;
+      if (options.onlyRevision !== undefined && instance.revision !== options.onlyRevision) continue;
+      if (instance.revision === revision) continue;
+      (instance as { revision: number }).revision = revision;
+      changed++;
+    }
+    return changed;
   }
 
   getMount(widgetId: string): RenderMount | undefined {

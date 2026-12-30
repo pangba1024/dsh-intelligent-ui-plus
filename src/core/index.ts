@@ -14,15 +14,16 @@
  * Pure: no React, DOM, storage or singletons.
  */
 import type { Diagnostic, ValidationResult } from '../shared/errors';
-import type { CatalogProgram } from '../shared/types';
+import type { CatalogNode, CatalogProgram } from '../shared/types';
 import { NATIVE_COMPONENTS } from '../components/definitions';
+import { componentByName } from './registry';
 import type { ComponentSpec, ProfileName } from './registry-types';
 import { isProfileName, profileComponents, suggestProfile } from './profile';
 import {
   compileParser, parseProgram, stripOuterFence, guardReport, type CompiledParser, type GuardReport,
 } from './parser';
 import { compileParseResult, compileJsonTree, type CompileResult } from './compiler';
-import { validateCompiled } from './validator';
+import { validateCatalogProgram, validateCompiled } from './validator';
 import { digestOf, canonicalJson } from './canonical';
 import { LIMITS } from './limits';
 import { setTemplateNodeParser } from './expr';
@@ -273,6 +274,158 @@ export function compileJsonProgram(input: unknown, options: CompileProgramOption
   };
 }
 
+/**
+ * Convert a normalized catalog IR (`{ root, nodes: [{id, type, props, children}] }`)
+ * into the named JSON tree the compiler/validator accept: `{ root, nodes: { id: node }, state?, computed? }`.
+ * Child ids and prop-level `@ref:<id>` markers are kept as node names so every
+ * id, reference, cycle, reachability and duplicate check runs unchanged.
+ */
+export function irToJsonTree(program: CatalogProgram | Record<string, unknown>): Record<string, unknown> {
+  const raw = program as Record<string, unknown>;
+  const nodes = Array.isArray(raw.nodes) ? raw.nodes as Record<string, unknown>[] : null;
+  if (!nodes || typeof raw.root !== 'string') return raw;
+  const named: Record<string, unknown> = {};
+  for (const node of nodes) {
+    if (!node || typeof node !== 'object' || typeof (node.id as unknown) !== 'string') continue;
+    const props = node.props !== null && typeof node.props === 'object' && !Array.isArray(node.props)
+      ? { ...(node.props as Record<string, unknown>) } : {};
+    if (typeof props.children !== 'undefined' && !Array.isArray(node.children)) {
+      // `children` lives on the node in IR; keep any props.children copy only when the node lacks one.
+      delete props.children;
+    }
+    const entry: Record<string, unknown> = { type: node.type, props };
+    if (Array.isArray(node.children)) entry.children = [...(node.children as unknown[])];
+    named[String(node.id)] = entry;
+  }
+  return {
+    root: raw.root,
+    nodes: named,
+    ...(raw.state && typeof raw.state === 'object' ? { state: raw.state } : {}),
+    ...(Array.isArray(raw.computed) ? { computed: raw.computed } : {}),
+  };
+}
+
+/**
+ * Re-validate a normalized catalog program (IR) through the same pipeline as a
+ * freshly compiled program: the program is converted to the named JSON tree,
+ * recompiled and validated. Used after deterministic edits
+ * (`/artifact/structure`, `ui_edit`) so a committed revision always passed the
+ * identical rules as `ui_render`.
+ */
+export function compileCatalogProgram(input: unknown, options: CompileProgramOptions = {}): CompileProgramResult {
+  const profile = options.profile ?? 'full';
+  const enableWidget = options.enableWidget ?? false;
+  const components = options.components ?? NATIVE_COMPONENTS;
+  const profileError = profileOptionError(profile, enableWidget);
+  if (profileError) {
+    return { ok: false, profile, errors: [profileError], warnings: [], fixes: [], normalized: false };
+  }
+  let tree: unknown = input;
+  if (typeof tree === 'string') {
+    try { tree = JSON.parse(tree); } catch (error) {
+      return {
+        ok: false, profile,
+        errors: [{ code: 'PARSE_ERROR', path: '', message: `invalid program JSON: ${error instanceof Error ? error.message : String(error)}` }],
+        warnings: [], fixes: [], normalized: false,
+      };
+    }
+  }
+  // IR-native validation: keep node ids and references exactly as edited
+  // (recompiling a named JSON tree would assign fresh preorder ids).
+  const irErrors: Diagnostic[] = [];
+  const irWarnings: Diagnostic[] = [];
+  const ir = validateCatalogProgramShape(tree, irErrors);
+  if (!ir.ok) {
+    return {
+      ok: false, profile,
+      errors: irErrors, warnings: [], fixes: [], normalized: false,
+      ...(ir.missingRoot ? {} : {}),
+    };
+  }
+  const program = ir.program;
+  const outside = profile === 'full' ? [] : outsideProfileComponentsFromProgram(program, profile, enableWidget, components);
+  const profileErrors: Diagnostic[] = outside.length > 0 ? [profileDiagnostic(profile, outside, enableWidget)] : [];
+  const stateNames = new Set<string>([
+    ...Object.keys(program.state ?? {}),
+    ...(isRecord(tree) && isRecord((tree as Record<string, unknown>).state) ? Object.keys((tree as Record<string, unknown>).state as Record<string, unknown>) : []),
+  ]);
+  const validation = validateCatalogProgram(program, { components, dataRefs: options.dataRefs, stateNames });
+  const errors = [...profileErrors, ...validation.errors];
+  const warnings = [...irWarnings, ...validation.warnings];
+  const ok = errors.length === 0;
+  return {
+    ok,
+    ...(ok ? { program, digest: digestOf(program) } : {}),
+    errors,
+    warnings,
+    fixes: validation.fixes,
+    normalized: false,
+    profile,
+    ...(outside.length > 0 ? { outsideProfile: outside } : {}),
+  };
+}
+
+/** Structural checks for an IR program before IR-native validation. */
+function validateCatalogProgramShape(
+  input: unknown,
+  errors: Diagnostic[],
+): { readonly ok: true; readonly program: CatalogProgram } | { readonly ok: false; readonly missingRoot: boolean } {
+  if (!isRecord(input) || input.kind !== 'catalog') {
+    errors.push({ code: 'PARSE_ERROR', path: '', message: 'program IR must be an object with kind "catalog"' });
+    return { ok: false, missingRoot: true };
+  }
+  const root = input.root;
+  if (typeof root !== 'string' || root.length === 0) {
+    errors.push({ code: 'MISSING_PROP', path: 'root', message: 'program IR needs a root node id' });
+    return { ok: false, missingRoot: true };
+  }
+  if (!Array.isArray(input.nodes) || input.nodes.length === 0) {
+    errors.push({ code: 'MISSING_PROP', path: 'nodes', message: 'program IR needs a non-empty nodes array' });
+    return { ok: false, missingRoot: true };
+  }
+  const nodes: CatalogNode[] = [];
+  for (let index = 0; index < input.nodes.length; index++) {
+    const node = input.nodes[index];
+    if (!isRecord(node) || typeof node.id !== 'string' || typeof node.type !== 'string' || !isRecord(node.props)) {
+      errors.push({ code: 'INVALID_INPUT', path: `nodes[${index}]`, message: 'every IR node needs string id, type and object props' });
+      return { ok: false, missingRoot: false };
+    }
+    if (node.children !== undefined && (!Array.isArray(node.children) || node.children.some(child => typeof child !== 'string'))) {
+      errors.push({ code: 'TYPE_MISMATCH', path: `nodes.${node.id}.children`, message: 'node.children must be an array of node ids' });
+      return { ok: false, missingRoot: false };
+    }
+    nodes.push({
+      id: node.id,
+      type: node.type,
+      ...(typeof node.componentVersion === 'string' ? { componentVersion: node.componentVersion } : {}),
+      props: node.props as Record<string, unknown>,
+      ...(Array.isArray(node.children) ? { children: node.children as string[] } : {}),
+    });
+  }
+  const program: CatalogProgram = {
+    kind: 'catalog',
+    root,
+    nodes,
+    ...(Array.isArray(input.computed) ? { computed: input.computed as CatalogProgram['computed'] } : {}),
+    ...(isRecord(input.state) ? { state: input.state as Record<string, unknown> } : {}),
+  };
+  return { ok: true, program };
+}
+
+/** Components used by an IR program that are registered but outside the given profile. */
+function outsideProfileComponentsFromProgram(program: CatalogProgram, profile: ProfileName, enableWidget: boolean, components: readonly ComponentSpec[]): string[] {
+  if (profile === 'full') return [];
+  const allowed = new Set(profileComponents(profile, { enableWidget }));
+  const known = new Set<string>([...components.map(spec => spec.name), ...NATIVE_COMPONENTS.map(spec => spec.name)]);
+  const used = new Set<string>();
+  for (const node of program.nodes) used.add(node.type);
+  return [...used].filter(type => !type.startsWith('__') && known.has(type) && !allowed.has(type));
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
 /** Auto-detect format: strings starting with `{` or `[` are JSON; objects are JSON trees; anything else is DSL. */
 export function detectFormat(input: unknown): 'dsl' | 'json' {
   if (typeof input === 'string') {
@@ -280,6 +433,45 @@ export function detectFormat(input: unknown): 'dsl' | 'json' {
     return trimmed.startsWith('{') || trimmed.startsWith('[') ? 'json' : 'dsl';
   }
   return 'json';
+}
+
+/**
+ * A `mode=blocks` mini program may be a bare component call (`Chart(...)`, a
+ * single-expression DSL line) or a JSON tree for one component. Wrap it into
+ * `root = <call>` / `{ type: ... }` so the normal compiler validates it; a
+ * snippet that already declares a root (`root = Stack([...])`, named JSON
+ * tree, or a container JSON tree) passes through unchanged.
+ */
+export function wrapBlockSnippet(source: unknown, role: 'block' | 'root'): unknown {
+  if (role === 'root') return source;
+  if (typeof source === 'string') {
+    const trimmed = stripOuterFence(source).trim();
+    if (trimmed.length === 0) return source;
+    if (/^\{/.test(trimmed) || /^\[/.test(trimmed)) {
+      // JSON snippet: parse here so a bare node object becomes the tree root.
+      try {
+        const parsed = JSON.parse(trimmed) as unknown;
+        return wrapBlockSnippet(parsed, role);
+      } catch {
+        return source;
+      }
+    }
+    // A full program already declares `root = ...` (or any multi-statement program).
+    const lines = trimmed.split(/\r?\n/).map(line => line.trim()).filter(line => line.length > 0 && !line.startsWith('//') && !line.startsWith('#'));
+    if (lines.some(line => /^root\s*=/.test(line))) return source;
+    // Multi-statement block without `root =`: the first statement is the
+    // block's root component (`Chart(...)` then `data = [...]`).
+    const indices = lines.map(line => trimmed.indexOf(line));
+    return `root = ${trimmed}${''}`;
+  }
+  if (source !== null && typeof source === 'object' && !Array.isArray(source)) {
+    const record = source as Record<string, unknown>;
+    if (typeof record.root === 'string' && record.nodes !== undefined) return source;
+    if (typeof record.type === 'string') return source;
+    // `{ props, children }` without `type` is invalid and stays so.
+    return source;
+  }
+  return source;
 }
 
 /** One-stop compile: DSL string, JSON string or JSON tree object. Never throws. */
@@ -393,3 +585,103 @@ export function compileWithRepair(input: unknown, options: CompileProgramOptions
 
 export { canonicalJson };
 export type { CompileResult, CompiledParser };
+
+/* ---------------------------------------------------------------- M2 edits */
+
+import {
+  applyBlocksEdit, applyPatchEdit, applyProgramEdit, validateEditEnvelope, validateEditRequestShape,
+  formatEditEnvelope,
+  type EditApplyDeps, type EditEnvelope, type EditRequest,
+} from './edit-ops';
+import {
+  applyStructureOperations, normalizeStructureOps, normalizeStructureOp, diffCatalogPrograms,
+  describeProgramDiff, findUnselectedChanges, migrateBusinessState, validateStateMigration,
+  nodeDigest, type StructureOp,
+} from './edit';
+
+/**
+ * Host-independent dependencies for edit operations: compile an inserted
+ * snippet or a replacement block, and re-validate a full program. Snippets
+ * are compiled against the full native catalog with the same dataRef and
+ * profile rules as `ui_render`; the caller passes its own `dataRefs` set.
+ */
+export function editApplyDeps(options: {
+  readonly newNodeId: () => string;
+  readonly dataRefs?: ReadonlySet<string> | 'any';
+}): EditApplyDeps {
+  const dataRefs = options.dataRefs ?? 'any';
+  const snippetOptions: CompileProgramOptions = { profile: 'full', enableWidget: false, components: NATIVE_COMPONENTS, dataRefs };
+  return {
+    newNodeId: options.newNodeId,
+    compileInsert: (snippet) => {
+      const compiled = compileProgram(wrapBlockSnippet(snippet, 'block'), snippetOptions);
+      if (!compiled.ok || !compiled.program) return { ok: false, error: structureErrorFrom(compiled.errors) };
+      return { ok: true, program: unwrapSyntheticRoot(compiled.program, compiled.warnings) };
+    },
+    compileSnippet: (source, role) => {
+      const compiled = compileProgram(wrapBlockSnippet(source, role), snippetOptions);
+      if (!compiled.ok || !compiled.program) return { ok: false, error: structureErrorFrom(compiled.errors) };
+      if (role === 'block') {
+        // A single component snippet is wrapped in a synthetic Stack by the
+        // compiler; blocks replace one node, so the component itself is the root.
+        return { ok: true, program: unwrapSyntheticRoot(compiled.program, compiled.warnings), warnings: compiled.warnings };
+      }
+      if (role === 'root') {
+        const rootNode = compiled.program.nodes.find(node => node.id === compiled.program!.root);
+        const rootSpec = rootNode ? componentByName(rootNode.type) : undefined;
+        if (!rootSpec || !rootSpec.children) {
+          return {
+            ok: false,
+            error: {
+              code: 'TYPE_MISMATCH', path: 'program', message: `the program root must be a container, got ${rootNode?.type ?? 'unknown'}`,
+              details: { root: rootNode?.type ?? null },
+            },
+          };
+        }
+      }
+      return { ok: true, program: compiled.program, warnings: compiled.warnings };
+    },
+    validateFinal: (program) => {
+      const checked = compileCatalogProgram(program, snippetOptions);
+      if (!checked.ok || !checked.program) return { ok: false, error: structureErrorFrom(checked.errors) };
+      return { ok: true, warnings: checked.warnings };
+    },
+  };
+}
+
+/**
+ * Undo the compiler's `non-container root X wrapped in Stack` normalization
+ * for block/insert snippets: when the wrapper Stack was synthesized (not
+ * declared by the snippet) and holds exactly one child, that child becomes
+ * the snippet root again.
+ */
+function unwrapSyntheticRoot(program: CatalogProgram, warnings: readonly Diagnostic[]): CatalogProgram {
+  const root = program.nodes.find(node => node.id === program.root);
+  if (!root || root.type !== 'Stack' || (root.children ?? []).length !== 1) return program;
+  const synthetic = warnings.some(warning => warning.path === 'root' && /wrapped in Stack/.test(warning.message));
+  if (!synthetic) return program;
+  const childId = root.children![0]!;
+  return {
+    ...program,
+    root: childId,
+    nodes: program.nodes.filter(node => node.id !== root.id),
+  };
+}
+
+function structureErrorFrom(errors: readonly Diagnostic[]) {
+  const first = errors[0];
+  return {
+    code: first?.code ?? ('PROGRAM_INVALID' as const),
+    message: first ? `${first.path ? `${first.path}: ` : ''}${first.message}` : 'program validation failed',
+    ...(first?.path ? { path: first.path } : {}),
+    ...(first?.fix ? { details: { fix: first.fix, errors: errors.slice(0, 8) } } : { details: { errors: errors.slice(0, 8) } }),
+  };
+}
+
+export {
+  applyBlocksEdit, applyPatchEdit, applyProgramEdit, validateEditEnvelope, validateEditRequestShape,
+  formatEditEnvelope,
+  applyStructureOperations, normalizeStructureOps, normalizeStructureOp, diffCatalogPrograms,
+  describeProgramDiff, findUnselectedChanges, migrateBusinessState, validateStateMigration, nodeDigest,
+};
+export type { EditApplyDeps, EditEnvelope, EditRequest, StructureOp };

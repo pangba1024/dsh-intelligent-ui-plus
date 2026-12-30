@@ -1,8 +1,8 @@
 /**
  * DSH Web client components: `iui` fence layer, turn-tail fallback, the
- * native widget host (state sync + confirmation bridge) and the native
- * confirmation dialog. No widget iframe is created here: v0.1 Preview keeps
- * the Widget channel off (`enableWidget: false`).
+ * native widget host (state sync + confirmation bridge + M2 editor panel) and
+ * the native confirmation dialog. No widget iframe is created here: v0.1
+ * Preview keeps the Widget channel off (`enableWidget: false`).
  */
 import * as React from 'react';
 import type {
@@ -15,6 +15,9 @@ import { StateSync, type StateSyncSnapshot } from './state-sync';
 import { NativeBridge, type ConfirmationRequest } from './bridge';
 import { mountKey, mountRegistry, newMountOwner } from './mount-registry';
 import { turnIdOf } from './turn';
+import { EditorPanel } from './editor-ui';
+import { dispatchPromptMessage } from './dispatch';
+import { widgetUpdates } from './widget-updates';
 
 const h = React.createElement;
 
@@ -99,6 +102,12 @@ export interface WidgetContentProps {
   readonly sessionId: string;
   readonly widget: WidgetPayload;
   readonly api: IuiApi;
+  /** Receives a refreshed payload after a Host mutation (edit/restore). */
+  readonly onWidget?: (widget: WidgetPayload) => void;
+  /** Test/host hook: open the editor panel immediately. */
+  readonly initialEditing?: boolean;
+  /** Optional message-level editor entry (rendered in the assistant-actions slot). */
+  readonly onRequestEdit?: (widget: WidgetPayload) => void;
 }
 
 function StateBanner({ sync, snapshot }: { sync: StateSync; snapshot: StateSyncSnapshot }): any {
@@ -117,15 +126,31 @@ function StateBanner({ sync, snapshot }: { sync: StateSync; snapshot: StateSyncS
     snapshot.status === 'syncing' ? 'Saving changes' : '');
 }
 
-export function WidgetContent({ sessionId, widget, api }: WidgetContentProps): any {
+export function WidgetContent({ sessionId, widget, api, onWidget, initialEditing, onRequestEdit }: WidgetContentProps): any {
+  const [currentWidget, setCurrentWidget] = React.useState<WidgetPayload>(widget);
+  const [editing, setEditing] = React.useState(initialEditing === true);
+  React.useEffect(() => { setCurrentWidget(widget); }, [widget]);
+  React.useEffect(() => widgetUpdates.subscribe(sessionId, widget.widgetId, (next) => {
+    setCurrentWidget(prev => {
+      if (next.widgetId !== prev.widgetId) return prev;
+      // Never regress to an older revision from a late/stale response.
+      if (next.revision.revision < prev.revision.revision) return prev;
+      return next;
+    });
+  }), [sessionId, widget.widgetId]);
+  const activeWidget = currentWidget.widgetId === widget.widgetId ? currentWidget : widget;
+  const applyWidget = React.useCallback((next: WidgetPayload) => {
+    setCurrentWidget(next);
+    onWidget?.(next);
+  }, [onWidget]);
   const sync = React.useMemo(() => new StateSync({
     sessionId,
-    artifactId: widget.artifact.id,
-    widgetId: widget.widgetId,
+    artifactId: activeWidget.artifact.id,
+    widgetId: activeWidget.widgetId,
     initialState: undefined,
-    initialBusiness: widget.state,
+    initialBusiness: activeWidget.state,
     transport: { patch: (request) => api.statePatch(request) },
-  }), [api, sessionId, widget.artifact.id, widget.widgetId]);
+  }), [api, sessionId, activeWidget.artifact.id, activeWidget.widgetId]);
   const [snapshot, setSnapshot] = React.useState<StateSyncSnapshot>(() => sync.snapshot);
   const [pendingConfirm, setPendingConfirm] = React.useState<ConfirmationRequest | null>(null);
   const pendingResolve = React.useRef<((confirmed: boolean) => void) | null>(null);
@@ -138,8 +163,8 @@ export function WidgetContent({ sessionId, widget, api }: WidgetContentProps): a
   }, [sync]);
   React.useEffect(() => () => { sync.dispose(); }, [sync]);
   React.useEffect(() => {
-    if (widget.state) sync.applyServerBucket(widget.state);
-  }, [sync, widget.state]);
+    if (activeWidget.state) sync.applyServerBucket(activeWidget.state);
+  }, [sync, activeWidget.state]);
 
   const confirm = React.useCallback((request: ConfirmationRequest) => new Promise<boolean>((resolve) => {
     pendingResolve.current = resolve;
@@ -154,16 +179,27 @@ export function WidgetContent({ sessionId, widget, api }: WidgetContentProps): a
 
   const bridge = React.useMemo(() => new NativeBridge({
     sessionId,
-    artifactId: widget.artifact.id,
-    widgetId: widget.widgetId,
+    artifactId: activeWidget.artifact.id,
+    widgetId: activeWidget.widgetId,
     sendIntent: (request) => api.intent(request),
     confirm,
-  }), [api, sessionId, widget.artifact.id, widget.widgetId, confirm]);
+  }), [api, sessionId, activeWidget.artifact.id, activeWidget.widgetId, confirm]);
 
-  const view = React.useMemo(() => buildViewModel(widget.program, {
+  const view = React.useMemo(() => buildViewModel(activeWidget.program, {
     state: snapshot.values,
-    dataRefs: widget.dataRefs,
-  }), [widget.program, widget.dataRefs, snapshot.values]);
+    dataRefs: activeWidget.dataRefs,
+  }), [activeWidget.program, activeWidget.dataRefs, snapshot.values]);
+
+  // Native confirmation for an outbound edit request (same dialog as prompts).
+  const confirmSend = React.useCallback((text: string, label: string) => confirm({
+    kind: 'prompt.send',
+    title: 'Send edit request to the model?',
+    message: 'This will send the following message as a new user message.',
+    detail: text,
+    confirmLabel: label,
+    cancelLabel: 'Cancel',
+  }), [confirm]);
+  const sendMessage = React.useCallback((text: string) => dispatchPromptMessage(api, sessionId, activeWidget.widgetId, activeWidget.artifact.id, text), [api, sessionId, activeWidget.widgetId, activeWidget.artifact.id]);
 
   const onPrompt = React.useCallback((text: string, label?: string) => {
     setNotice(null);
@@ -196,11 +232,33 @@ export function WidgetContent({ sessionId, widget, api }: WidgetContentProps): a
     : null;
   const banner = h(StateBanner, { sync, snapshot });
 
-  return h('div', { className: 'iui-root', 'data-iui-widget-host': widget.widgetId },
+  const editorToggle = h('button', {
+    type: 'button',
+    className: 'iui-button iui-button--ghost iui-edit-toggle',
+    'aria-pressed': editing ? 'true' : 'false',
+    onClick: () => setEditing(current => !current),
+  }, editing ? 'Close editor' : 'Edit');
+  const messageEditButton = onRequestEdit
+    ? h('button', {
+      type: 'button',
+      className: 'iui-button iui-button--ghost iui-export-menu',
+      'aria-label': `Edit artifact ${activeWidget.artifact.id} from message`,
+      onClick: () => onRequestEdit(activeWidget),
+    }, 'Edit')
+    : null;
+
+  return h('div', { className: 'iui-root', 'data-iui-widget-host': activeWidget.widgetId },
     banner,
     noticeNode,
+    editing
+      ? h(EditorPanel, {
+        sessionId, widget: activeWidget, api, onWidget: applyWidget, confirmSend, sendMessage,
+        onClose: () => setEditing(false),
+      })
+      : null,
+    h('div', { className: 'iui-widget-toolbar' }, messageEditButton, editorToggle),
     view.root
-      ? h(NativeRenderer, { node: view.root, widgetId: widget.widgetId, interactions })
+      ? h(NativeRenderer, { node: view.root, widgetId: activeWidget.widgetId, interactions })
       : h('div', { className: 'iui-empty', role: 'status' }, 'This view has no content.'),
     pendingConfirm
       ? h(ConfirmDialog, { request: pendingConfirm, onResolve: resolveConfirm })
@@ -211,13 +269,15 @@ export interface WidgetHostProps {
   readonly sessionId: string;
   readonly widget: WidgetPayload;
   readonly api: IuiApi;
+  /** Optional message-level editor entry (assistant-actions slot): toggles the editor panel. */
+  readonly onRequestEdit?: (widget: WidgetPayload) => void;
 }
 
 /**
  * Claims ownership of `(sessionId, widgetId)` for this mount. If another mount
  * already owns it, renders a pointer note; takes over when the owner unmounts.
  */
-export function WidgetHost({ sessionId, widget, api }: WidgetHostProps): any {
+export function WidgetHost({ sessionId, widget, api, onRequestEdit }: WidgetHostProps): any {
   const [owner] = React.useState(newMountOwner);
   const [claimed, setClaimed] = React.useState<boolean | null>(null);
   const key = mountKey(sessionId, widget.widgetId);
@@ -240,7 +300,7 @@ export function WidgetHost({ sessionId, widget, api }: WidgetHostProps): any {
     return h('div', { className: 'iui-root iui-pointer', role: 'note', 'data-iui-pointer': widget.widgetId },
       'This UI is already displayed above.');
   }
-  return h(WidgetContent, { sessionId, widget, api });
+  return h(WidgetContent, { sessionId, widget, api, ...(onRequestEdit ? { onRequestEdit } : {}) });
 }
 
 /* -------------------------------------------------------------- fence slot */
@@ -272,7 +332,9 @@ export function IuiFence(props: FenceProps): any {
     if (streaming || !sessionId || (lang !== undefined && lang !== 'iui')) return;
     let cancelled = false;
     api.fence(sessionId, content).then((response) => {
-      if (!cancelled) setResult(response);
+      if (cancelled) return;
+      if (response.widget) widgetUpdates.publish(sessionId, response.widget);
+      setResult(response);
     }).catch(() => {
       if (!cancelled) setFailed(true);
     });
@@ -317,7 +379,11 @@ export function IuiTurnTail(props: TurnTailProps): any {
     if (!sessionId || !turnId) return;
     let cancelled = false;
     api.turnTail(sessionId, turnId).then((result) => {
-      if (!cancelled) setResponse(result);
+      if (cancelled) return;
+      for (const entry of result.entries) {
+        if (entry.widget) widgetUpdates.publish(sessionId, entry.widget);
+      }
+      setResponse(result);
     }).catch(() => {
       if (!cancelled) setResponse(null);
     });

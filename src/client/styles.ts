@@ -298,6 +298,31 @@ export const CLIENT_CSS = `
   display: flex; gap: 8px; align-items: center; flex-wrap: wrap; padding: 8px 10px;
   border: 1px solid var(--iui-border); border-radius: 8px; font-size: 12px; color: var(--iui-muted);
 }
+.iui-widget-toolbar { display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
+.iui-editor {
+  display: flex; flex-direction: column; gap: 10px; padding: 12px; border-radius: 10px;
+  border: 1px solid var(--iui-border); background: var(--iui-surface-2);
+}
+.iui-editor-toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.iui-editor-status { flex: 1 1 auto; min-width: 160px; font-size: 13px; font-weight: 600; color: var(--iui-ink); }
+.iui-editor-blocks { display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 10px; border: 1px solid var(--iui-border); border-radius: 8px; min-width: 0; }
+.iui-editor-blocks legend { padding: 0 4px; font-size: 12px; color: var(--iui-muted); }
+.iui-editor-block { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding: 4px 6px; border-radius: 6px; font-size: 13px; }
+.iui-editor-block--selected { background: rgba(37, 125, 224, 0.12); }
+.iui-editor-block-label { display: flex; align-items: center; gap: 6px; flex: 1 1 160px; min-width: 0; cursor: pointer; }
+.iui-editor-block-label span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.iui-editor-block-type { font-size: 11px; padding: 1px 6px; border-radius: 999px; border: 1px solid var(--iui-border); color: var(--iui-muted); }
+.iui-editor-instruction { display: flex; flex-direction: column; gap: 6px; font-size: 13px; }
+.iui-editor-instruction-actions { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.iui-editor-hint { font-size: 12px; color: var(--iui-muted); }
+.iui-editor-history { display: flex; flex-direction: column; gap: 6px; padding: 10px; border: 1px solid var(--iui-border); border-radius: 8px; }
+.iui-editor-history h4 { margin: 0; font-size: 13px; }
+.iui-editor-history-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+.iui-editor-revision-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.iui-editor-revision-list li { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 12px; }
+.iui-editor-diff { font-size: 12px; color: var(--iui-muted); }
+.iui-editor-diff p { margin: 0 0 4px; }
+.iui-export-menu { display: inline-flex; gap: 6px; flex-wrap: wrap; }
 @media (prefers-reduced-motion: reduce) {
   .iui-root *, .iui-root *::before, .iui-root *::after {
     animation-duration: 0.001ms !important; animation-iteration-count: 1 !important;

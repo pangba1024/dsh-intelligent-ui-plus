@@ -76,7 +76,7 @@ describe('ui_render ToolDefinition', () => {
     expect(walkSchema(tool.output.schema)).toEqual([]);
     const rendered = tool.output.render({}, { ok: true, ref: 'iui:art_x@r1' });
     expect(rendered).toEqual([{ type: 'text', text: JSON.stringify({ ok: true, ref: 'iui:art_x@r1' }) }]);
-    expect(registeredToolNames()).toEqual(['ui_render']);
+    expect(registeredToolNames()).toEqual(['ui_render', 'ui_edit']);
     expect(registeredToolNames()).not.toContain('ui_widget');
   });
 
@@ -277,13 +277,14 @@ interface MockContext {
   routes: { kind: string; path: string; auth: string; handler: (req: unknown, res: unknown, peer?: unknown) => unknown }[];
   commands: { name: string; handler: (invocation: { agent?: { id?: string }; rawInput?: string }) => { kind: string; text: string } }[];
   listeners: ((session: unknown, event: unknown) => void)[];
+  events: { event: string; fn: (...args: unknown[]) => unknown; options?: unknown }[];
   followups: unknown[];
   disposers: (() => void)[];
 }
 
 function mockContext(sessionId = 's1'): { ctx: Record<string, unknown>; captured: MockContext } {
   const captured: MockContext = {
-    tools: new Map(), sections: [], routes: [], commands: [], listeners: [], followups: [], disposers: [],
+    tools: new Map(), sections: [], routes: [], commands: [], listeners: [], events: [], followups: [], disposers: [],
   };
   const ctx: Record<string, unknown> = {
     tools: {
@@ -315,7 +316,8 @@ function mockContext(sessionId = 's1'): { ctx: Record<string, unknown>; captured
         };
       },
     },
-    on(event: string, listener: (...args: unknown[]) => void) {
+    on(event: string, listener: (...args: unknown[]) => void, options?: unknown) {
+      captured.events.push({ event, fn: listener as (...args: unknown[]) => unknown, options });
       if (event === 'session/event') captured.listeners.push(listener as never);
       return () => {};
     },
@@ -332,7 +334,7 @@ function mockContext(sessionId = 's1'): { ctx: Record<string, unknown>; captured
       }
       return () => {};
     },
-    effect(fn: () => unknown) {
+    effect(fn: () => unknown, label?: string) {
       const result = fn();
       if (typeof result === 'function') captured.disposers.push(result as () => void);
       return () => {};
@@ -367,7 +369,7 @@ describe('Host plugin apply() wiring', () => {
     const { ctx, captured } = mockContext('s1');
     host.apply(ctx, { storagePath, enableWidget: true, dataRefTools: ['lookup'] });
 
-    expect([...captured.tools.keys()]).toEqual(['ui_render']);
+    expect([...captured.tools.keys()]).toEqual(['ui_render', 'ui_edit']);
     expect(captured.tools.has('ui_widget')).toBe(false);
     expect(captured.routes).toHaveLength(1);
     expect(captured.routes[0]).toMatchObject({ kind: 'prefix', path: '/api/iui-plus', auth: 'required' });
@@ -480,6 +482,147 @@ describe('Host plugin apply() wiring', () => {
     expect(intent.status).toBe(409);
     expect(intent.json).toMatchObject({ ok: false, error: { code: 'TARGET_STALE' } });
 
+    for (const dispose of captured.disposers) dispose();
+  });
+
+  it('offers ui_edit only on `<iui-edit>` turns: masks ordinary turns, lifts on envelope turns, re-masks on the next turn', () => {
+    const storagePath = tempPath();
+    const { ctx, captured } = mockContext('s1');
+    host.apply(ctx, { storagePath });
+
+    const listenersOf = (name: string) => captured.events.filter(entry => entry.event === name);
+    const created = listenersOf('agent/created');
+    const disposed = listenersOf('agent/disposed');
+    const claimed = listenersOf('agent/inbox/claimed');
+    expect(created).toHaveLength(1);
+    expect(disposed).toHaveLength(1);
+    expect(claimed).toHaveLength(1);
+    // Agent-subject events are listened to globally so every agent is gated.
+    for (const entry of [...created, ...disposed, ...claimed]) expect(entry.options).toEqual({ global: true });
+    expect(listenersOf('agent/pre-step')).toHaveLength(0);
+
+    // Each agent is a DSH Agent-like object with its own agent-scoped tools service.
+    // `restrict({ deny })` returns the exact disposer that lifts that mask.
+    const makeAgent = (id: string, options: { fail?: boolean } = {}) => {
+      const filters: unknown[] = [];
+      const agent = {
+        id,
+        filters,
+        ctx: {
+          tools: {
+            restrict(filter: unknown): () => void {
+              if (options.fail) throw new Error('unscoped');
+              let alive = true;
+              const dispose = (): void => {
+                if (!alive) return;
+                alive = false;
+                const index = filters.indexOf(filter);
+                if (index >= 0) filters.splice(index, 1);
+              };
+              filters.push(filter);
+              return dispose;
+            },
+          },
+        },
+      };
+      return agent;
+    };
+    const userText = (text: string, source: unknown = { kind: 'user' }) => ({
+      role: 'user', content: [{ type: 'text', text }], source,
+    });
+    const envelope = '<iui-edit>{"artifactId":"art_a","baseRevision":1}</iui-edit>\n\nEdit instruction: rename';
+
+    const agent1 = makeAgent('agent-1');
+    created[0]!.fn({ agent: agent1 });
+    // A freshly created agent starts with ui_edit masked out of its tool list.
+    expect(agent1.filters).toEqual([{ deny: ['ui_edit'] }]);
+
+    // Ordinary turn: a user message without the envelope keeps ui_edit masked.
+    claimed[0]!.fn({ agent: agent1, message: userText('Show a revenue dashboard'), turn: 1 });
+    expect(agent1.filters).toEqual([{ deny: ['ui_edit'] }]);
+    // Non-user messages mentioning the marker (runtime context, tool notices) never lift the mask.
+    claimed[0]!.fn({ agent: agent1, message: userText('<iui-edit>{}</iui-edit>', { kind: 'runtime-context' }), turn: 1 });
+    claimed[0]!.fn({ agent: agent1, message: userText('<iui-edit>{}</iui-edit>', { kind: 'tool-jobs' }), turn: 1 });
+    claimed[0]!.fn({ agent: agent1, message: { role: 'assistant', content: [{ type: 'text', text: '<iui-edit>{}</iui-edit>' }] }, turn: 1 });
+    expect(agent1.filters).toEqual([{ deny: ['ui_edit'] }]);
+
+    // Edit turn: the claimed user envelope lifts the mask before ToolStep.capture (ui_edit is offered).
+    claimed[0]!.fn({ agent: agent1, message: userText(envelope), turn: 2 });
+    expect(agent1.filters).toEqual([]);
+    // Follow-up steps in the same turn claim no user message (tool-result context / empty inbox): stays offered.
+    claimed[0]!.fn({ agent: agent1, message: userText('tool context', { kind: 'runtime-context' }), turn: 2 });
+    expect(agent1.filters).toEqual([]);
+
+    // The next turn starts masked again — even when it is woken by a non-user message.
+    claimed[0]!.fn({ agent: agent1, message: userText('Job finished', { kind: 'tool-jobs' }), turn: 3 });
+    expect(agent1.filters).toEqual([{ deny: ['ui_edit'] }]);
+    // An ordinary user turn stays masked.
+    claimed[0]!.fn({ agent: agent1, message: userText('Now add a chart'), turn: 4 });
+    expect(agent1.filters).toEqual([{ deny: ['ui_edit'] }]);
+
+    // Masks are per agent: another agent's edit turn does not lift agent1's mask.
+    const agent2 = makeAgent('agent-2');
+    created[0]!.fn({ agent: agent2 });
+    expect(agent2.filters).toEqual([{ deny: ['ui_edit'] }]);
+    claimed[0]!.fn({ agent: agent2, message: userText(envelope), turn: 1 });
+    expect(agent2.filters).toEqual([]);
+    expect(agent1.filters).toEqual([{ deny: ['ui_edit'] }]);
+
+    // Disposal of an agent lifts its mask; the other agent is untouched.
+    disposed[0]!.fn({ agent: agent2 });
+    expect(agent2.filters).toEqual([]);
+    expect(agent1.filters).toEqual([{ deny: ['ui_edit'] }]);
+    // Disposing an agent that was never announced is harmless.
+    expect(() => disposed[0]!.fn({ agent: { id: 'ghost' } })).not.toThrow();
+    // Malformed/empty payloads are ignored defensively.
+    expect(() => created[0]!.fn({})).not.toThrow();
+    expect(() => claimed[0]!.fn({})).not.toThrow();
+    expect(() => claimed[0]!.fn({ agent: {}, message: null })).not.toThrow();
+
+    // Plugin disposal releases every remaining mask.
+    for (const dispose of captured.disposers) dispose();
+    expect(agent1.filters).toEqual([]);
+  });
+
+  it('masks agents that were already live when the plugin loaded', () => {
+    const storagePath = tempPath();
+    const { ctx, captured } = mockContext('s1');
+    const filters: unknown[] = [];
+    const existing = {
+      id: 'existing',
+      ctx: {
+        tools: {
+          restrict(filter: unknown): () => void {
+            filters.push(filter);
+            return () => { const index = filters.indexOf(filter); if (index >= 0) filters.splice(index, 1); };
+          },
+        },
+      },
+    };
+    (ctx.agents as Record<string, unknown>).list = () => [existing, null];
+    host.apply(ctx, { storagePath });
+    expect(filters).toEqual([{ deny: ['ui_edit'] }]);
+    for (const dispose of captured.disposers) dispose();
+    expect(filters).toEqual([]);
+  });
+
+  it('keeps every tool visible when the agent-scoped tools service cannot restrict (restrict throws)', () => {
+    const storagePath = tempPath();
+    const { ctx, captured } = mockContext('s1');
+    host.apply(ctx, { storagePath });
+    const created = captured.events.find(entry => entry.event === 'agent/created')!.fn;
+    const claimed = captured.events.find(entry => entry.event === 'agent/inbox/claimed')!.fn;
+    const agent = {
+      id: 'agent-x',
+      ctx: { tools: { restrict(): () => void { throw new Error('unscoped'); } } },
+    };
+    expect(() => created({ agent })).not.toThrow();
+    expect(() => claimed({ agent, message: { role: 'user', content: [{ type: 'text', text: 'hi' }] }, turn: 1 })).not.toThrow();
+    expect(() => claimed({ agent, message: { role: 'user', content: [{ type: 'text', text: '<iui-edit>{}</iui-edit>' }] }, turn: 2 })).not.toThrow();
+    // An agent object without a tools service is also tolerated.
+    const bare = { id: 'bare' };
+    expect(() => created({ agent: bare })).not.toThrow();
+    expect(() => claimed({ agent: bare, message: { role: 'user', content: [{ type: 'text', text: 'hi' }] }, turn: 1 })).not.toThrow();
     for (const dispose of captured.disposers) dispose();
   });
 });

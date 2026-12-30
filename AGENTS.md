@@ -109,5 +109,7 @@ npm run pack:check
 
 - TypeScript strict, ESM host, browser client bundled through the DSH module-loader
   protocol.
-- Keep the Host runtime dependencies external in `scripts/build.mjs`.
+- Keep the Host runtime dependencies external in `scripts/build.mjs`; build-time
+  devDependencies used by the Host bundle (`@openuidev/lang-core`, `zod` `^4.6.7`) are
+  bundled so plugin users never install zod separately.
 - Tests live in `tests/`; use Vitest.

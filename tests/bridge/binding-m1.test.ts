@@ -69,6 +69,29 @@ describe('RenderBindingEngine: DSH session-wide fence slot (M1)', () => {
       .toMatchObject({ kind: 'hint' });
   });
 
+  it('uses the turnTail fallback after repoint + reload instead of hiding the stale fence mount', () => {
+    const engine = new RenderBindingEngine();
+    const { instance, ref } = register(engine);
+    expect(engine.handleFence({ sessionId: 'sess_1', turnId: '1', sessionWide: true }, ref))
+      .toMatchObject({ kind: 'mount', widgetId: instance.widgetId });
+    // An edit repoints the live instance to revision 2; a later message pins @r2.
+    expect(engine.repointInstances('art_a', 2, { sessionId: 'sess_1' })).toBe(1);
+    expect(engine.handleFence({ sessionId: 'sess_1', turnId: '2', sessionWide: true }, 'iui:art_a@r2'))
+      .toMatchObject({ kind: 'pointer', widgetId: instance.widgetId });
+    // Reload restores the persisted binding. The old body token @r1 no longer matches
+    // revision 2, so the fence rejects it and turnTail must present the same widgetId.
+    const restored = RenderBindingEngine.restore(JSON.parse(JSON.stringify(engine.snapshot())));
+    expect(restored.handleFence({ sessionId: 'sess_1', turnId: '1', sessionWide: true }, ref))
+      .toMatchObject({ kind: 'invalid-token', reason: 'no-matching-instance' });
+    const tail = restored.handleTurnTail({ sessionId: 'sess_1', turnId: '1' });
+    expect(tail.entries[0]).toMatchObject({
+      kind: 'fallback', widgetId: instance.widgetId, reason: 'invalid-token',
+      mount: { kind: 'turnTail', widgetId: instance.widgetId },
+    });
+    expect(restored.handleTurnTail({ sessionId: 'sess_1', turnId: '1' }).entries[0])
+      .toMatchObject({ kind: 'already-mounted', widgetId: instance.widgetId, mount: { kind: 'turnTail' } });
+  });
+
   it('falls back to turnTail with the same widgetId after a malformed sessionWide fence', () => {
     const engine = new RenderBindingEngine();
     const { instance } = register(engine);

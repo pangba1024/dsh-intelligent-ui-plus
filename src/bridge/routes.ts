@@ -8,10 +8,10 @@
  */
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
-  MAX_ROUTE_BODY_BYTES, ROUTE_PREFIX, ROUTES, type FenceRequest, type FenceResponse,
+  EDIT_ROUTES, MAX_ROUTE_BODY_BYTES, ROUTE_PREFIX, ROUTES, type FenceRequest, type FenceResponse,
   type IntentRequest, type IntentResponse, type StateGetRequest, type StatePatchRequest,
   type StateResponse, type TurnTailRequest, type TurnTailResponse, type WidgetResponse,
-  type WireError,
+  type WireError, type ExportResponse, type RevisionMutationResult,
 } from '../shared/wire';
 import type { IuiService } from './service';
 import { StoreError } from './store';
@@ -48,15 +48,37 @@ function statusForError(code: WireError['code']): number {
     case 'REVISION_CONFLICT':
     case 'TARGET_STALE':
     case 'TARGET_MISMATCH':
+    case 'REQUEST_CONFLICT':
+    case 'STATE_MIGRATION_INVALID':
+    case 'BASE_STALE':
       return 409;
     case 'LIMIT_EXCEEDED': return 413;
     case 'METHOD_NOT_ALLOWED': return 405;
+    case 'STORAGE_ERROR': return 500;
+    case 'PROGRAM_INVALID':
+      return 422;
     default: return 400;
   }
 }
 
 function fromStateError(error: WireError): RouteResponse {
   return errorResponse(statusForError(error.code), error);
+}
+
+function mutationError(result: RevisionMutationResult): RouteResponse {
+  if (result.ok) return { status: 200, body: result, headers: JSON_HEADERS };
+  const error = result.error;
+  return {
+    status: statusForError(error.code),
+    body: {
+      ok: false,
+      error: { ...error, ...(result.currentHead !== undefined && error.currentHead === undefined ? { currentHead: result.currentHead } : {}) },
+      ...(result.errors !== undefined ? { errors: result.errors } : {}),
+      ...(result.available !== undefined ? { available: result.available } : {}),
+      ...(result.warnings !== undefined && result.warnings.length > 0 ? { warnings: result.warnings } : {}),
+    },
+    headers: JSON_HEADERS,
+  };
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -84,7 +106,7 @@ export async function handleRoute(service: IuiService, request: RouteRequest): P
     const sessionId = request.query.sessionId;
     return {
       status: 200,
-      body: { ok: true, ...service.clientUiConfig(sessionId), tool: 'ui_render', widgetToolRegistered: false },
+      body: { ok: true, ...service.clientUiConfig(sessionId), tool: 'ui_render', editTool: 'ui_edit', widgetToolRegistered: false },
       headers: JSON_HEADERS,
     };
   }
@@ -178,6 +200,72 @@ export async function handleRoute(service: IuiService, request: RouteRequest): P
       const response: StateResponse = service.patchState(input);
       if (response.ok) return { status: 200, body: response, headers: JSON_HEADERS };
       return fromStateError(response.error);
+    }
+
+    // ------------------------------------------------------------ M2 routes
+    if (path === EDIT_ROUTES.structure) {
+      if (method !== 'POST') return errorResponse(405, { code: 'METHOD_NOT_ALLOWED', message: 'use POST' });
+      const body = asRecord(request.body);
+      if (!body) return errorResponse(400, { code: 'INVALID_INPUT', message: 'body must be an object' });
+      const result: RevisionMutationResult = service.structureArtifact(body);
+      if (result.ok) return { status: 201, body: result, headers: JSON_HEADERS };
+      return mutationError(result);
+    }
+
+    if (path === EDIT_ROUTES.edit) {
+      if (method !== 'POST') return errorResponse(405, { code: 'METHOD_NOT_ALLOWED', message: 'use POST' });
+      const body = asRecord(request.body);
+      if (!body) return errorResponse(400, { code: 'INVALID_INPUT', message: 'body must be an object' });
+      const result: RevisionMutationResult = service.editArtifact(body);
+      if (result.ok) return { status: 201, body: result, headers: JSON_HEADERS };
+      return mutationError(result);
+    }
+
+    if (path === EDIT_ROUTES.restore) {
+      if (method !== 'POST') return errorResponse(405, { code: 'METHOD_NOT_ALLOWED', message: 'use POST' });
+      const body = asRecord(request.body);
+      if (!body) return errorResponse(400, { code: 'INVALID_INPUT', message: 'body must be an object' });
+      const result: RevisionMutationResult = service.restoreArtifact(body);
+      if (result.ok) return { status: 201, body: result, headers: JSON_HEADERS };
+      return mutationError(result);
+    }
+
+    if (path === EDIT_ROUTES.fork) {
+      if (method !== 'POST') return errorResponse(405, { code: 'METHOD_NOT_ALLOWED', message: 'use POST' });
+      const body = asRecord(request.body);
+      if (!body) return errorResponse(400, { code: 'INVALID_INPUT', message: 'body must be an object' });
+      const result: RevisionMutationResult = service.forkArtifact(body);
+      if (result.ok) return { status: 201, body: result, headers: JSON_HEADERS };
+      return mutationError(result);
+    }
+
+    if (path === EDIT_ROUTES.revisions) {
+      if (method !== 'GET') return errorResponse(405, { code: 'METHOD_NOT_ALLOWED', message: 'use GET' });
+      const sessionId = request.query.sessionId ?? '';
+      const artifactId = request.query.artifactId ?? '';
+      const result = service.listArtifactRevisions(sessionId, artifactId);
+      if ('ok' in result && result.ok) return { status: 200, body: result, headers: JSON_HEADERS };
+      return mutationError(result as RevisionMutationResult);
+    }
+
+    if (path === EDIT_ROUTES.diff) {
+      if (method !== 'GET') return errorResponse(405, { code: 'METHOD_NOT_ALLOWED', message: 'use GET' });
+      const sessionId = request.query.sessionId ?? '';
+      const artifactId = request.query.artifactId ?? '';
+      const from = Number(request.query.from);
+      const to = Number(request.query.to);
+      const result = service.diffArtifact({ sessionId, artifactId, from, to });
+      if ('ok' in result && result.ok) return { status: 200, body: result, headers: JSON_HEADERS };
+      return mutationError(result as RevisionMutationResult);
+    }
+
+    if (path === EDIT_ROUTES.export) {
+      if (method !== 'POST') return errorResponse(405, { code: 'METHOD_NOT_ALLOWED', message: 'use POST' });
+      const body = asRecord(request.body);
+      if (!body) return errorResponse(400, { code: 'INVALID_INPUT', message: 'body must be an object' });
+      const result = service.exportArtifact(body);
+      if (result.ok) return { status: 200, body: result, headers: JSON_HEADERS };
+      return fromStateError(result.error);
     }
 
     if (path === ROUTES.intent) {

@@ -2,8 +2,8 @@
  * Host half of dsh-intelligent-ui-plus (IUI+), M1 Preview.
  *
  * Registers with DSH Web:
- * - the `ui_render` tool (plain JSON Schema parameters; `ui_widget` is never
- *   registered or exposed in v0.1);
+ * - the `ui_render` and `ui_edit` tools (plain JSON Schema parameters; `ui_widget`
+ *   is never registered or exposed while the widget channel is off);
  * - the system-prompt catalog section (≤ 8 signatures per profile, ≤ 8 KiB);
  * - owner-only `/api/iui-plus/*` routes for fences, turn tails, state and
  *   confirmed bridge intents;
@@ -16,7 +16,7 @@ import { PLUGIN_NAME } from './shared/constants';
 import { ROUTE_PREFIX } from './shared/wire';
 import { IuiService, newMessageId, newPromptRequestId, type IuiServiceOptions } from './bridge/service';
 import { createWebHandler } from './bridge/routes';
-import { createRenderTool } from './bridge/tool';
+import { createEditTool, createRenderTool } from './bridge/tool';
 import { DEFAULT_IUI_CONFIG } from './shared/config';
 
 export const name = PLUGIN_NAME;
@@ -62,7 +62,9 @@ export const Config = Schema.object({
 
 /** Minimal structural shapes for the DSH Host APIs we call (checked in the reference checkout). */
 interface HostContextLike {
-  readonly tools?: { register(definition: unknown): unknown };
+  readonly tools?: {
+    register?(definition: unknown): unknown;
+  };
   readonly systemPrompt?: {
     section(definition: {
       name: string;
@@ -81,7 +83,10 @@ interface HostContextLike {
       handler: (req: unknown, res: unknown, peer?: unknown) => void | Promise<void>;
     }): unknown;
   };
-  readonly agents?: { get?(sessionId: string): { followup?(message: unknown): void } | undefined };
+  readonly agents?: {
+    get?(sessionId: string): { followup?(message: unknown): void } | undefined;
+    list?(): readonly unknown[];
+  };
   /**
    * DSH Web session controller (`sessionController` service). Its `prompt`
    * resolves (and resumes when cold) the Session's Agent before admitting a
@@ -98,7 +103,11 @@ interface HostContextLike {
   };
   readonly get?: (name: string) => unknown;
   readonly effect?: (fn: () => unknown, label?: string) => unknown;
-  readonly on?: (event: string, listener: (...args: unknown[]) => void) => unknown;
+  readonly on?: (
+    event: string,
+    listener: (...args: unknown[]) => unknown,
+    options?: { global?: boolean; prepend?: boolean },
+  ) => unknown;
   readonly inject?: (deps: string[], callback: (ctx: HostContextLike) => void) => unknown;
 }
 
@@ -182,6 +191,159 @@ function createService(ctx: HostContextLike, config: Partial<import('./shared/co
   return new IuiService(options);
 }
 
+/** Marker inside an `<iui-edit>` envelope user message (composed by the Web editor). */
+const EDIT_ENVELOPE_MARKER = '<iui-edit>';
+
+
+/** Minimal structural shape of a DSH Agent used for per-agent tool gating. */
+interface AgentLike {
+  readonly ctx?: {
+    readonly tools?: {
+      /**
+       * Reference `@deepseek-ai/dsh-tools` `ToolsService.restrict(filter)` on the
+       * agent-scoped context (`agent.ctx.tools.restrict` mirrors timeline
+       * `guidance.ts:167`): it denies inherited tools for this agent's scope only and
+       * returns the exact disposer that lifts the restriction.
+       */
+      restrict?(filter: { allow?: readonly string[]; deny?: readonly string[] }): () => void;
+    };
+  };
+}
+
+/**
+ * The `ui_edit` tool is offered on edit turns only: on ordinary turns the model
+ * sees `ui_render` alone (an extra tool schema competes with routing and
+ * first-pass validity). A turn is an edit turn when the user message that
+ * starts it carries an `<iui-edit>` envelope; `ui_edit` stays offered on every
+ * follow-up step of that turn and is masked again on the next turn.
+ *
+ * Reference contract (read-only checkout `5cbf6b8d61`):
+ * - `ReactLoopInbox.claim()` (`packages/core/agent-loop/src/inbox.ts:201-206`)
+ *   emits `agent/inbox/claimed` synchronously, and `ReactLoopAgent.preStep()`
+ *   (`agent.ts:286-296`) claims the step's messages before
+ *   `ToolStep.capture(this.loopCtx.tools, this)` and `systemPrompt.assemble(...)`.
+ *   Toggling the mask from that listener therefore applies to the step about to
+ *   be captured (toggling in `agent/pre-step` would be one step late).
+ * - Restrictions are per agent: `agent.ctx.tools.restrict({ deny })` adds a layer
+ *   to that agent's scope (`packages/core/tools/src/index.ts:273-296`, `visible()`).
+ *   A restriction on the plugin's own scope does not reach unrelated agents.
+ * - `agent/created` / `agent/disposed` are the agent lifecycle edges; agents that
+ *   were alive before this plugin loaded are masked via `agents.list()`.
+ */
+function installEditToolGating(host: HostContextLike, editToolName: string): void {
+  if (typeof host.on !== 'function') return;
+  interface GatingState { allowed: boolean; turn?: number; dispose?: () => void }
+  const masks = new Map<object, GatingState>();
+  const globalOptions = { global: true };
+  const isEditEnvelope = (message: unknown): boolean => {
+    if (!message || typeof message !== 'object') return false;
+    const record = message as { role?: unknown; content?: unknown };
+    if (record.role !== 'user' || !Array.isArray(record.content)) return false;
+    return record.content.some((block) => block && typeof block === 'object'
+      && (block as { type?: unknown }).type === 'text'
+      && typeof (block as { text?: unknown }).text === 'string'
+      && (block as { text: string }).text.includes(EDIT_ENVELOPE_MARKER));
+  };
+  // Only user-authored messages decide the mask; injected runtime context, tool
+  // notices and other host messages never toggle tool visibility.
+  const isUserAuthored = (message: unknown): boolean => {
+    if (!message || typeof message !== 'object') return false;
+    const record = message as { role?: unknown; source?: unknown };
+    if (record.role !== 'user') return false;
+    const source = record.source;
+    if (source === undefined || source === null || typeof source !== 'object') return true;
+    const kind = (source as { kind?: unknown }).kind;
+    return kind === undefined || kind === 'user';
+  };
+  const stateFor = (agent: object): GatingState => {
+    let state = masks.get(agent);
+    if (!state) {
+      state = { allowed: false };
+      masks.set(agent, state);
+    }
+    return state;
+  };
+  const release = (state: GatingState): void => {
+    const dispose = state.dispose;
+    state.dispose = undefined;
+    if (!dispose) return;
+    try { dispose(); } catch { /* mask already lifted or agent scope gone */ }
+  };
+  const mask = (agent: object, state: GatingState): void => {
+    if (state.allowed || state.dispose !== undefined) return;
+    try {
+      const tools = (agent as AgentLike).ctx?.tools;
+      if (!tools || typeof tools.restrict !== 'function') return;
+      const dispose = tools.restrict({ deny: [editToolName] });
+      // A reentrant listener may have flipped the state while restrict() ran.
+      if (state.allowed || masks.get(agent) !== state) {
+        try { if (typeof dispose === 'function') dispose(); } catch { /* ignore */ }
+        return;
+      }
+      state.dispose = dispose;
+    } catch {
+      // Agent scope is disposed or the tools service is unavailable: leave tools visible.
+    }
+  };
+  const settle = (agent: object, allowed: boolean): void => {
+    const state = stateFor(agent);
+    state.allowed = allowed;
+    if (allowed) release(state);
+    else mask(agent, state);
+  };
+  host.on('agent/created', (payload: unknown) => {
+    const agent = (payload as { agent?: unknown } | undefined)?.agent;
+    if (!agent || typeof agent !== 'object') return;
+    const state = stateFor(agent);
+    state.allowed = false;
+    state.turn = undefined;
+    release(state);
+    mask(agent, state);
+  }, globalOptions);
+  host.on('agent/disposed', (payload: unknown) => {
+    const agent = (payload as { agent?: unknown } | undefined)?.agent;
+    if (!agent || typeof agent !== 'object') return;
+    const state = masks.get(agent);
+    masks.delete(agent);
+    if (state) {
+      state.allowed = false;
+      release(state);
+    }
+  }, globalOptions);
+  host.on('agent/inbox/claimed', (payload: unknown) => {
+    const record = (payload ?? {}) as { agent?: unknown; message?: unknown; turn?: unknown };
+    const agent = record.agent;
+    if (!agent || typeof agent !== 'object') return;
+    const state = stateFor(agent);
+    // A new turn starts masked; only an envelope-bearing user message lifts the mask.
+    if (typeof record.turn === 'number' && state.turn !== record.turn) {
+      state.turn = record.turn;
+      state.allowed = false;
+      mask(agent, state);
+    }
+    if (!isUserAuthored(record.message)) return;
+    settle(agent, isEditEnvelope(record.message));
+  }, globalOptions);
+  // Agents alive before this plugin loaded never emit `agent/created`.
+  try {
+    const agents = lookupService(host, 'agents') as { list?(): readonly unknown[] } | undefined;
+    if (agents && typeof agents.list === 'function') {
+      for (const agent of agents.list()) {
+        if (agent && typeof agent === 'object') settle(agent, false);
+      }
+    }
+  } catch { /* agents service not composed */ }
+  if (typeof host.effect === 'function') {
+    host.effect(() => () => {
+      for (const state of masks.values()) {
+        state.allowed = false;
+        release(state);
+      }
+      masks.clear();
+    }, 'iui-plus: ui_edit gating');
+  }
+}
+
 /**
  * Mount the Host plugin into a DSH Web context.
  * @param ctx DSH plugin context (tools, systemPrompt, webServer, agents).
@@ -191,9 +353,15 @@ export function apply(ctx: unknown, config: Partial<import('./shared/config').Iu
   const host = ctx as HostContextLike;
   const service = createService(host, config ?? {});
 
-  // 1. ui_render tool (never ui_widget in v0.1).
-  if (host.tools && typeof host.tools.register === 'function') {
-    host.tools.register(createRenderTool(service));
+  // 1. ui_render + ui_edit tools (never ui_widget while the widget channel is off).
+  //    ui_edit is offered to the model only on turns whose user message carries an
+  //    `<iui-edit>` envelope; ordinary turns expose ui_render alone.
+  const editTool = createEditTool(service);
+  const registerTool = host.tools?.register;
+  if (host.tools && typeof registerTool === 'function') {
+    registerTool.call(host.tools, createRenderTool(service));
+    registerTool.call(host.tools, editTool);
+    installEditToolGating(host, editTool.name);
   }
 
   // 2. System prompt catalog section (dynamic by session/profile; ≤8 signatures, ≤8 KiB).

@@ -75,6 +75,54 @@ Keep a Changelog; versions use Semantic Versioning.
 - English user documentation: `docs/quick-start.md`, `docs/usage.md`, updated README,
   CHANGELOG and ARCHITECTURE.
 
+### Added — M2 editing and versioning
+
+- Zero-model structure edits (`POST /api/iui-plus/artifact/structure`): `delete`,
+  `duplicate`, `move`, `reorder`, `insert`, `setProps` with stable `nodeId`s, atomic
+  batch application, `baseRevision` checks and `operationId`/`requestId` idempotency.
+- `ui_edit` tool with three modes: `blocks` (replace only selected target blocks;
+  unselected blocks stay byte-identical, block roots inherit target node ids), `patch`
+  (whitelisted structure/property operations addressed by `nodeId`) and `program`
+  (whole-page replacement; old node ids become invalid). Results carry the new
+  revision, `editedNodeIds`, pinned `ref` and a readable summary for the model.
+- Per-agent `ui_edit` gating: the tool is masked for each agent except on turns whose
+  user-authored message carries an `<iui-edit>` envelope created by the editor and
+  confirmed by the user; ordinary turns expose `ui_render` alone. Masking uses the
+  DSH agent-scoped `tools.restrict` API and resets on new turns/agents.
+- Append-only revision management: `GET /artifact/revisions`, `GET /artifact/diff`
+  (added/removed/changed/reordered blocks), `POST /artifact/restore` (appends an
+  `origin: restore` revision) and `POST /artifact/fork` (new Artifact at revision 1
+  with `forkedFrom`, source unchanged, business state not copied).
+- Optimistic concurrency and idempotency across all revision writes: stale
+  `baseRevision` → `REVISION_CONFLICT` with `currentHead`, stale node refs →
+  `TARGET_STALE` with available ids, idempotency-key reuse with a different body →
+  `REQUEST_CONFLICT`; failed batches commit nothing.
+- Business-state schema migration: revisions may bump `stateSchemaVersion` by at most
+  one step with an optional deterministic `stateMigration` (inherit/rename/defaults),
+  validated before the revision commits and applied with it; invalid migrations return
+  `STATE_MIGRATION_INVALID` without touching the revision head or the existing state
+  bucket.
+- Local export (`POST /api/iui-plus/export`): offline static HTML (inline styles,
+  inert controls, CSP meta, no scripts or network, embedded program JSON), JSON (IR
+  plus re-importable named `tree`) and semantic Markdown. Exports omit business state,
+  credentials, `_meta` and raw DataRef data by default; `includeState: true` opts in to
+  non-sensitive business state. Export files are bounded to 2 MiB.
+- Artifact editor UI in DSH Web: block list with stable node ids, local selection,
+  keyboard reordering (`ArrowUp`/`ArrowDown`/`Home`/`End`), Duplicate/Delete/move
+  buttons, instruction input (≤2000 characters) sent through the native confirmation
+  dialog as an `<iui-edit>` user message, History panel with diff/restore/fork, and
+  Export HTML/JSON/Markdown downloads. Mounted widgets refresh in place when a later
+  fence/turnTail carries a newer revision, while older payloads never replace newer
+  ones.
+- M2 evaluation harness: 60-case stable set (A8 + B10 + C10 + D10 + K10 + E12) with
+  multi-turn edit scenarios (blocks/patch/program, stale base conflict, restore, fork,
+  structure actions, strict protection, invalid follow-up, repair-once, partial
+  rejection, pinned token/tail fallback), mock deterministic 60×3 run, `--rescore`
+  support, and `eval:m2` / `eval:m2:real` / `smoke:m2` npm scripts.
+- Tests: `tests/core/edit.test.ts`, `tests/bridge/edit-service.test.ts`,
+  `tests/bridge/export.test.ts`, `tests/client/editor.test.ts`, `tests/eval/m2-eval.test.ts`
+  and extended client/binding/tool tests (35 files / 594 tests total).
+
 ### Changed
 
 - `npm run check` now also runs `check:bundle` (client gzip budget).
@@ -85,6 +133,11 @@ Keep a Changelog; versions use Semantic Versioning.
   `sessionController.prompt` (looked up with `ctx.get`, so cold sessions without a live
   Agent resume instead of failing); it falls back to a live Agent's `followup`, and a
   rejected dispatch maps to `TARGET_STALE`.
+- `zod` `^4.6.7` (resolved 4.6.7) is now an explicit **devDependency**, required only
+  because the bundled `@openuidev/lang-core` imports `zod/v4`. `scripts/build.mjs`
+  bundles it into `lib/index.js` and fails if zod is declared as a runtime/peer
+  dependency or left as an external import; plugin users do not install zod
+  separately.
 
 ### Changed — M1 real-model hardening (G4)
 
@@ -114,6 +167,14 @@ Keep a Changelog; versions use Semantic Versioning.
 - Turn-tail rendering skips `already-mounted` entries whose widget was mounted by an
   inline `iui` fence, so reloading or reopening a session no longer shows a stray
   "already displayed above" pointer note under an inline widget.
+- After an edit or restore repoints an inline instance to a newer revision, reload
+  now presents the widget through the turn-tail fallback instead of hiding it because
+  the original message's pinned token no longer matches; the same `widgetId` is kept.
+- A widget mounted from an earlier turn refreshes in place when a later fence or
+  turnTail resolves to a newer revision (for example after `ui_edit`).
+- Evaluation replay now executes non-`ui_edit` tool calls recorded on an edit turn
+  (for example a model that mistakenly calls `ui_render`), keeping deterministic
+  artifact ids aligned so later cases' token and edit checks are scored correctly.
 
 ### Notes
 
@@ -130,7 +191,25 @@ Keep a Changelog; versions use Semantic Versioning.
   154/156 route accuracy; 10 residual failures and Wilson half-width >5pp CI warnings
   recorded in `coverage/eval/`). Deterministic mock evaluation also passes all three
   gates (96.4%, 100%, 100%).
-- Widget channel remains off by default; `ui_widget`, `ui_edit`, editing UI, fork/template
-  flows, export pipelines, PiP, `Image`/`Diff` and MCP Apps compatibility are not part
-  of v0.1.
-- No dependencies were added; the zod 4.6.x devDependency decision remains pending.
+- M2 editing and versioning is implemented and verified by unit/integration tests and
+  live DSH Web end-to-end checks against a source-launched `0.3.0-rc.2` (isolated
+  `DSH_HOME`, mock provider): structure edits with zero model calls, stale revision
+  conflict, confirmed `<iui-edit>` envelope, `ui_edit` commit, history/diff/restore/fork,
+  HTML/JSON/Markdown export downloads, widget refresh after an edit and reload
+  persistence at the head revision (38/38 checks on 2026-12-30). The deterministic mock
+  M2 evaluation (60 cases ×3) passes all gates (95.8% first-pass, 100% routing pairs,
+  100% artifact visibility, all 13 M2 checks 60/60). The real `deepseek-flash` M2
+  60×3 run on 2026-12-30 did **not** pass the parameter gates (first-pass 128/144 =
+  88.9%, artifact visible 111/114 = 97.4%; routing pairs 35/36 = 97.2% passed; token
+  correctness 117/120, route accuracy 214/216) and passed 59/60 M2 checks (D9/3
+  called `ui_render` instead of `ui_edit`); all 18 residual failures were model
+  behavior (16 invalid first render programs, two runs with no artifact, one
+  plain-text routing miss and one wrong edit tool call), with no transport timeouts.
+  Transcript and rescore report are under `coverage/eval/`; details and the replay
+  fidelity fix are recorded in `internal-docs/dev-plan/M2-execution-plan.md`.
+- Widget channel remains off by default; `ui_widget`, PiP/PNG export, the broader M3
+  data/action registries, `Image`/`Diff` and MCP Apps compatibility are not part of
+  this build.
+- No runtime dependencies were added. `zod` `^4.6.7` is an explicit build-time
+  devDependency bundled into the Host bundle with `@openuidev/lang-core` (not a
+  runtime/peer dependency; plugin users do not install it separately).

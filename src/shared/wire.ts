@@ -8,7 +8,7 @@
 import type { Diagnostic, ErrorCode } from './errors';
 import type { ClientUiConfig } from './config';
 import type {
-  Artifact, CatalogProgram, DisplayMode, Placement, RenderInstance, Revision, StateBucket,
+  Artifact, CatalogProgram, DisplayMode, Placement, RenderInstance, Revision, RevisionOrigin, StateBucket,
 } from './types';
 
 export const ROUTES = Object.freeze({
@@ -190,3 +190,196 @@ export function wireSuccessSummary(ref: string, placement: Placement): string {
   }
   return `Rendered ${ref}. The UI appears automatically at the end of this turn (placement: ${placement}); do not write an inline token.`;
 }
+
+/* ----------------------------------------------------------------- M2 wire */
+
+export const EDIT_ROUTES = Object.freeze({
+  structure: '/api/iui-plus/artifact/structure',
+  edit: '/api/iui-plus/artifact/edit',
+  restore: '/api/iui-plus/artifact/restore',
+  fork: '/api/iui-plus/artifact/fork',
+  diff: '/api/iui-plus/artifact/diff',
+  revisions: '/api/iui-plus/artifact/revisions',
+  export: '/api/iui-plus/export',
+} as const);
+
+/** Shared shape of every revision-producing call (structure / edit / restore / fork). */
+export interface RevisionMutationSuccess {
+  readonly ok: true;
+  readonly artifactId: string;
+  readonly revision: number;
+  readonly baseRevision: number | null;
+  readonly digest: string;
+  readonly origin: RevisionOrigin;
+  readonly editedNodeIds: readonly string[];
+  readonly title: string;
+  readonly ref: string;
+  readonly stateSchemaVersion: number;
+  readonly warnings: readonly Diagnostic[];
+  readonly requestId?: string;
+  /** Fork only. */
+  readonly forkedFrom?: { readonly artifactId: string; readonly revision: number };
+  /** Program replacement only: old node ids are invalid. */
+  readonly nodeIdsReset?: boolean;
+  /** Restore: the revision whose content was restored. */
+  readonly restoredFrom?: number;
+  /** Migration diagnostics when business state was migrated. */
+  readonly stateMigrated?: boolean;
+  readonly stateWarnings?: readonly string[];
+  /** Optional widget payload refreshed so the client can swap the rendered revision. */
+  readonly widget?: WidgetPayload | null;
+}
+
+export interface RevisionMutationFailure {
+  readonly ok: false;
+  readonly error: WireError;
+  readonly errors?: readonly Diagnostic[];
+  readonly warnings?: readonly Diagnostic[];
+  readonly fixes?: readonly string[];
+  readonly repairHint?: string;
+  readonly currentHead?: number;
+  /** TARGET_STALE: ids that no longer exist. */
+  readonly available?: readonly string[];
+}
+
+export type RevisionMutationResult = RevisionMutationSuccess | RevisionMutationFailure;
+
+export interface RevisionRequestBase {
+  readonly sessionId: string;
+  readonly artifactId: string;
+  readonly baseRevision: number;
+  readonly requestId?: string;
+  /** Optional next state schema version for the new revision (default: unchanged). */
+  readonly stateSchemaVersion?: number;
+  /** Optional deterministic business state migration declaration. */
+  readonly stateMigration?: unknown;
+}
+
+export interface StructureRequestBody extends RevisionRequestBase {
+  /** Idempotency key (design appendix G.1); falls back to requestId. */
+  readonly operationId?: string;
+  readonly operations: unknown;
+  readonly title?: string;
+}
+
+export interface EditRequestBody extends RevisionRequestBase {
+  readonly mode: 'program' | 'patch' | 'blocks';
+  readonly title?: string;
+  readonly program?: unknown;
+  readonly patch?: unknown;
+  readonly blocks?: unknown;
+  readonly targets?: unknown;
+}
+
+export interface RestoreRequestBody extends RevisionRequestBase {
+  readonly restoreFrom: number;
+}
+
+export interface ForkRequestBody {
+  readonly sessionId: string;
+  readonly artifactId: string;
+  readonly sourceRevision: number;
+  readonly requestId?: string;
+  readonly title?: string;
+}
+
+export interface DiffQuery {
+  readonly sessionId: string;
+  readonly artifactId: string;
+  readonly from: number;
+  readonly to: number;
+}
+
+export interface RevisionListItem {
+  readonly revision: number;
+  readonly baseRevision: number | null;
+  readonly digest: string;
+  readonly origin: RevisionOrigin;
+  readonly requestId?: string;
+  readonly editedNodeIds?: readonly string[];
+  readonly title?: string;
+  readonly stateSchemaVersion: number;
+  readonly hasStateMigration: boolean;
+  readonly createdAt: number;
+  readonly isHead: boolean;
+}
+
+export interface RevisionsResponse {
+  readonly ok: true;
+  readonly artifactId: string;
+  readonly headRevision: number;
+  readonly revisions: readonly RevisionListItem[];
+}
+
+export interface NodeDiffWire {
+  readonly nodeId: string;
+  readonly type: string;
+  readonly change: 'added' | 'removed' | 'changed';
+  readonly fields: readonly string[];
+}
+
+export interface DiffResponse {
+  readonly ok: true;
+  readonly artifactId: string;
+  readonly from: number;
+  readonly to: number;
+  readonly added: readonly NodeDiffWire[];
+  readonly removed: readonly NodeDiffWire[];
+  readonly changed: readonly NodeDiffWire[];
+  readonly orderChanged: readonly { readonly parentId: string; readonly before: readonly string[]; readonly after: readonly string[] }[];
+  readonly summary: { readonly added: number; readonly removed: number; readonly changed: number; readonly reordered: number; readonly totalBlocks: number };
+  readonly description: string;
+}
+
+export interface ExportRequestBody {
+  readonly sessionId: string;
+  readonly artifactId: string;
+  readonly revision?: number;
+  readonly format?: 'html' | 'json' | 'markdown';
+  readonly includeState?: boolean;
+}
+
+export interface ExportResponseItem {
+  readonly format: 'html' | 'json' | 'markdown';
+  readonly filename: string;
+  readonly mimeType: string;
+  readonly content: string;
+  readonly bytes: number;
+  readonly includesState: boolean;
+  readonly warnings: readonly string[];
+}
+
+export interface ExportResponse {
+  readonly ok: true;
+  readonly artifactId: string;
+  readonly revision: number;
+  readonly title: string;
+  readonly exports: readonly ExportResponseItem[];
+}
+
+/** `ui_edit` model tool result (design §7.3). */
+export type UiEditResult =
+  | {
+    readonly ok: true;
+    readonly artifactId: string;
+    readonly revision: number;
+    readonly baseRevision: number;
+    readonly mode: 'program' | 'patch' | 'blocks';
+    readonly digest: string;
+    readonly editedNodeIds: readonly string[];
+    readonly ref: string;
+    readonly title: string;
+    readonly warnings: readonly Diagnostic[];
+    readonly requestId?: string;
+    readonly summary: string;
+  }
+  | {
+    readonly ok: false;
+    readonly error: WireError;
+    readonly errors: readonly Diagnostic[];
+    readonly warnings: readonly Diagnostic[];
+    readonly fixes: readonly string[];
+    readonly repairHint?: string;
+    readonly currentHead?: number;
+    readonly available?: readonly string[];
+  };

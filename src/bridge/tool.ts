@@ -6,9 +6,10 @@
  * Parameters use the enforced plain JSON Schema subset (no zod dependency, no
  * anyOf/minLength etc.); the output declares `{ schema, render }` as required
  * by DSH. `ui_widget` is intentionally NOT defined or registered in v0.1.
+ * M2 adds `ui_edit` (see the bottom of this file).
  */
 import { TOOL_NAMES } from '../shared/constants';
-import type { UiRenderResult } from '../shared/wire';
+import type { UiEditResult, UiRenderResult } from '../shared/wire';
 import type { IuiService, RenderExecution, RenderInput } from './service';
 
 export interface RenderToolExecLike {
@@ -115,7 +116,108 @@ export function createRenderTool(service: IuiService): RenderToolDefinition {
   };
 }
 
-/** Tool names this build registers. `ui_widget` and `ui_edit` are deliberately absent in M1. */
+/* ------------------------------------------------------------------ ui_edit */
+
+export const EDIT_TOOL_PARAMETERS: Record<string, unknown> = Object.freeze({
+  type: 'object',
+  additionalProperties: false,
+  required: ['artifactId', 'baseRevision', 'mode'],
+  properties: {
+    artifactId: {
+      type: 'string',
+      description: 'Artifact to edit (art_...), as given in the edit envelope or a previous ui_render/ui_edit result.',
+    },
+    baseRevision: {
+      type: 'integer',
+      description: 'Revision the edit is based on (from the edit envelope or the latest tool result). A stale value is rejected with REVISION_CONFLICT and the current head.',
+    },
+    requestId: {
+      type: 'string',
+      description: 'Idempotency key: replaying the same requestId with the same body returns the original result.',
+    },
+    mode: {
+      type: 'string',
+      enum: ['blocks', 'patch', 'program'],
+      description: '"blocks" replaces only the selected target nodes (strict protection: unselected nodes must stay byte-identical). "patch" applies whitelisted structure operations (delete/duplicate/move/reorder/insert/setProps). "program" replaces the whole page (old nodeIds become invalid).',
+    },
+    targets: {
+      description: 'Node ids being edited, in order. Required for mode="blocks" (one target per block, same count). Optional for mode="patch" (restricts which nodes operations may touch).',
+      oneOf: [
+        { type: 'array', items: { type: 'string' } },
+      ],
+    },
+    blocks: {
+      description: 'mode="blocks": an array of replacement mini programs (OpenUI DSL strings or JSON component trees), one per target in order. Each block root inherits the target nodeId.',
+      oneOf: [
+        { type: 'array', items: {} },
+        { type: 'string' },
+        { type: 'object' },
+      ],
+    },
+    patch: {
+      description: 'mode="patch": array of structure operations: {op:"delete",nodeId}, {op:"duplicate",nodeId,toIndex?}, {op:"move",nodeId,toParentId,toIndex}, {op:"reorder",parentId,order}, {op:"insert",parentId,index,program}, {op:"setProps",nodeId,props}.',
+      type: 'array',
+      items: { type: 'object' },
+    },
+    program: {
+      description: 'mode="program": the complete replacement program (OpenUI DSL string or JSON component tree). Old nodeIds are invalid after this edit.',
+      oneOf: [
+        { type: 'string' },
+        { type: 'object' },
+      ],
+    },
+    title: {
+      type: 'string',
+      description: 'Optional new artifact title (max 120 chars).',
+    },
+  },
+});
+
+export const EDIT_TOOL_OUTPUT_SCHEMA: Record<string, unknown> = Object.freeze({ type: 'object' });
+
+const EDIT_DESCRIPTION = [
+  'Edit an existing Intelligent UI+ artifact in place (14 native components; never HTML/JavaScript/CSS).',
+  'Use it ONLY when a user message contains an <iui-edit> envelope (the user selected blocks and wrote an edit instruction) or when the user explicitly asks to change, restyle, or rewrite an existing artifact you rendered.',
+  'Read the envelope: it has artifactId, baseRevision, targets [{nodeId, type, digest}], instruction and optional globalInstruction. Pass the same artifactId, baseRevision and targets to this tool.',
+  'mode="blocks" (preferred for selected blocks): return one mini program per target in the same order. Return ONLY the changed block content, wrapped or unwrapped; the block root takes over the target nodeId. Never rewrite unselected blocks — they must stay unchanged.',
+  'mode="patch": use for small property/structure changes addressed by nodeId (e.g. setProps on a Chart kind, insert a column, move a block). Only whitelisted operations are accepted.',
+  'mode="program": whole-page replacement for "redo the whole page" requests. Old nodeIds become invalid.',
+  'Always pass the baseRevision from the envelope/result; a stale base returns REVISION_CONFLICT with currentHead (stop and tell the user a newer version exists; do not retry blindly). Call this tool itself — never print tool arguments as JSON. On ok:false, read errors/fixes and retry at most once.',
+].join(' ');
+
+export interface EditToolDefinition {
+  readonly name: string;
+  readonly description: string;
+  readonly parameters: Record<string, unknown>;
+  readonly output: {
+    readonly schema: Record<string, unknown>;
+    render(args: unknown, value: unknown): { type: 'text'; text: string }[];
+  };
+  execute(args: unknown, exec: RenderToolExecLike): Promise<UiEditResult>;
+}
+
+export function createEditTool(service: IuiService): EditToolDefinition {
+  return {
+    name: TOOL_NAMES.edit,
+    description: EDIT_DESCRIPTION,
+    parameters: EDIT_TOOL_PARAMETERS,
+    output: {
+      schema: EDIT_TOOL_OUTPUT_SCHEMA,
+      render(_args: unknown, value: unknown) {
+        return [{ type: 'text', text: JSON.stringify(value ?? null) }];
+      },
+    },
+    async execute(args: unknown, exec: RenderToolExecLike): Promise<UiEditResult> {
+      const sessionId = typeof exec?.agent?.id === 'string' ? exec.agent.id : '';
+      return service.applyEditTool(args, {
+        sessionId,
+        toolCallId: typeof exec?.callId === 'string' ? exec.callId : null,
+      });
+    },
+  };
+}
+
+/** Tool names this build registers (`ui_widget` stays absent while the widget channel is off). */
 export function registeredToolNames(): readonly string[] {
-  return [TOOL_NAMES.render];
+  return [TOOL_NAMES.render, TOOL_NAMES.edit];
 }

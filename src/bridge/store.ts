@@ -75,6 +75,8 @@ export interface NewArtifactRevisionInput {
   readonly stateSchemaVersion?: number;
   readonly stateMigration?: StateMigration | null;
   readonly baseRevision?: number | null;
+  /** Set only for Fork-created artifacts (design 04 §5.2). */
+  readonly forkedFrom?: { readonly artifactId: string; readonly revision: number };
   /** Binding snapshot to persist atomically with the artifact (first render). */
   readonly bindingSnapshot?: BindingSnapshot;
   /** Receipt persisted atomically (idempotent render retry). */
@@ -96,6 +98,8 @@ export interface AppendRevisionInput {
   readonly stateSchemaVersion?: number;
   readonly stateMigration?: StateMigration | null;
   readonly receipt?: { readonly sessionId: string; readonly key: string; readonly result: unknown };
+  /** Revision-level idempotency receipt (edit/restore), written in the same transaction. */
+  readonly revisionReceipt?: { readonly sessionId: string; readonly key: string; readonly result: unknown };
   readonly crash?: CrashInjector;
 }
 
@@ -114,6 +118,20 @@ export interface StoredRevisionRow {
   readonly stateSchemaVersion: number;
   readonly createdAt: number;
   readonly title?: string;
+}
+
+export interface RevisionMetaRow {
+  readonly artifactId: string;
+  readonly revision: number;
+  readonly baseRevision: number | null;
+  readonly digest: string;
+  readonly origin: RevisionOrigin;
+  readonly requestId?: string;
+  readonly editedNodeIds?: readonly string[];
+  readonly title?: string;
+  readonly stateSchemaVersion: number;
+  readonly hasStateMigration: boolean;
+  readonly createdAt: number;
 }
 
 const DEFAULT_TITLE = 'Untitled artifact';
@@ -224,6 +242,13 @@ BEGIN
   SELECT RAISE(ABORT, 'revisions are append-only');
 END;
 CREATE TABLE IF NOT EXISTS receipts (
+  session_id TEXT NOT NULL,
+  request_key TEXT NOT NULL,
+  result_json TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (session_id, request_key)
+);
+CREATE TABLE IF NOT EXISTS revision_receipts (
   session_id TEXT NOT NULL,
   request_key TEXT NOT NULL,
   result_json TEXT NOT NULL,
@@ -357,6 +382,7 @@ export class ArtifactStore {
     readonly styleRef?: StyleRef;
     readonly stateSchemaVersion: number;
     readonly stateMigration?: StateMigration | null;
+    readonly baseRevision?: number | null;
     readonly now: number;
     readonly crash?: CrashInjector;
     readonly isNew: boolean;
@@ -380,7 +406,7 @@ export class ArtifactStore {
       input.artifactId,
       input.revision,
       SCHEMA_VERSION,
-      input.revision === 1 ? null : input.revision - 1,
+      input.revision === 1 ? null : input.baseRevision ?? (input.revision - 1),
       PROGRAM_SCHEMA_VERSION,
       input.digest,
       input.origin,
@@ -400,9 +426,10 @@ export class ArtifactStore {
         'UPDATE artifacts SET head_revision = ?, updated_at = ? WHERE id = ?',
       ).run(input.revision, input.now, input.artifactId);
     } else {
+      const expectedHead = input.baseRevision ?? (input.revision - 1);
       const res = this.db.prepare(
         'UPDATE artifacts SET head_revision = ?, updated_at = ? WHERE id = ? AND head_revision = ?',
-      ).run(input.revision, input.now, input.artifactId, input.revision - 1);
+      ).run(input.revision, input.now, input.artifactId, expectedHead);
       if (Number(res.changes) !== 1) {
         throw new StoreError('REVISION_CONFLICT', `artifact ${input.artifactId} head changed during commit`);
       }
@@ -418,15 +445,18 @@ export class ArtifactStore {
     }
     const now = this.now();
     const stateSchemaVersion = input.stateSchemaVersion ?? 1;
+    if (input.digest.length === 0) {
+      throw new StoreError('INVALID_INPUT', 'revision digest is required');
+    }
     return this.transaction(() => {
       this.checkLimits(artifactId, true);
       this.db.prepare(
         `INSERT INTO artifacts (
           id, schema_version, owner_session_id, kind, title, head_revision, status, forked_from_json, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, 0, 'ready', NULL, ?, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, 0, 'ready', ?, ?, ?)`,
       ).run(
         artifactId, SCHEMA_VERSION, input.ownerSessionId, input.kind ?? 'catalog',
-        input.title ?? DEFAULT_TITLE, now, now,
+        input.title ?? DEFAULT_TITLE, input.forkedFrom ? JSON.stringify(input.forkedFrom) : null, now, now,
       );
       this.writePhases({
         artifactId,
@@ -498,10 +528,89 @@ export class ArtifactStore {
           'INSERT INTO receipts (session_id, request_key, result_json, created_at) VALUES (?, ?, ?, ?)',
         ).run(input.receipt.sessionId, input.receipt.key, JSON.stringify(input.receipt.result), now);
       }
+      if (input.revisionReceipt) {
+        this.db.prepare(
+          'INSERT INTO revision_receipts (session_id, request_key, result_json, created_at) VALUES (?, ?, ?, ?)',
+        ).run(input.revisionReceipt.sessionId, input.revisionReceipt.key, JSON.stringify(input.revisionReceipt.result), now);
+      }
       const artifact = this.requireArtifact(input.artifactId);
       const stored = this.requireRevision(input.artifactId, revision);
       return { artifact, revision: stored };
     });
+  }
+
+  /**
+   * Fork an artifact from a specific source revision: creates a NEW artifact
+   * whose revision 1 copies the source revision's program/styleRef/digest
+   * (`origin: 'fork'`, `forkedFrom: { artifactId, revision }`). The source
+   * artifact, its head and every revision stay untouched. Business/view state,
+   * drafts and RenderInstances are NOT copied.
+   */
+  forkArtifact(input: {
+    readonly sourceArtifactId: string;
+    readonly sourceRevision: number;
+    readonly ownerSessionId: string;
+    readonly artifactId: string;
+    readonly requestId?: string;
+    readonly receipt?: { readonly sessionId: string; readonly key: string; readonly result: unknown };
+    readonly crash?: CrashInjector;
+  }): CommitResult {
+    const now = this.now();
+    return this.transaction(() => {
+      const source = this.getArtifact(input.sourceArtifactId);
+      if (!source) throw new StoreError('ARTIFACT_NOT_FOUND', `artifact ${input.sourceArtifactId} not found`);
+      if (source.ownerSessionId !== input.ownerSessionId) {
+        throw new StoreError('DENIED', 'cannot fork an artifact from another session');
+      }
+      const sourceRevision = this.getRevision(input.sourceArtifactId, input.sourceRevision);
+      if (!sourceRevision) {
+        throw new StoreError('ARTIFACT_NOT_FOUND', `revision ${input.sourceRevision} of ${input.sourceArtifactId} not found`);
+      }
+      if (sourceRevision.program.kind !== 'catalog') {
+        throw new StoreError('PROGRAM_INVALID', 'only native catalog artifacts can be forked');
+      }
+      if (!/^art_[A-Za-z0-9]{1,64}$/.test(input.artifactId) || this.getArtifact(input.artifactId)) {
+        throw new StoreError('REQUEST_CONFLICT', `artifact id ${input.artifactId} is invalid or already exists`);
+      }
+      this.checkLimits(input.artifactId, true);
+      this.db.prepare(
+        `INSERT INTO artifacts (
+          id, schema_version, owner_session_id, kind, title, head_revision, status, forked_from_json, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, 0, 'ready', ?, ?, ?)`,
+      ).run(
+        input.artifactId, SCHEMA_VERSION, input.ownerSessionId, source.kind,
+        sourceRevision.title ?? source.title,
+        JSON.stringify({ artifactId: input.sourceArtifactId, revision: input.sourceRevision }), now, now,
+      );
+      this.writePhases({
+        artifactId: input.artifactId,
+        revision: 1,
+        program: sourceRevision.program,
+        digest: sourceRevision.digest,
+        origin: 'fork',
+        requestId: input.requestId,
+        editedNodeIds: [],
+        title: sourceRevision.title ?? source.title,
+        styleRef: sourceRevision.styleRef,
+        stateSchemaVersion: sourceRevision.stateSchemaVersion,
+        stateMigration: null,
+        now,
+        crash: input.crash,
+        isNew: true,
+      });
+      if (input.receipt) {
+        this.db.prepare(
+          'INSERT INTO revision_receipts (session_id, request_key, result_json, created_at) VALUES (?, ?, ?, ?)',
+        ).run(input.receipt.sessionId, input.receipt.key, JSON.stringify(input.receipt.result), now);
+      }
+      return { artifact: this.requireArtifact(input.artifactId), revision: this.requireRevision(input.artifactId, 1) };
+    });
+  }
+
+  getRevisionReceipt(sessionId: string, key: string): unknown | undefined {
+    const row = this.db.prepare('SELECT result_json FROM revision_receipts WHERE session_id = ? AND request_key = ?').get(sessionId, key) as { result_json?: string } | undefined;
+    if (!row?.result_json) return undefined;
+    try { return JSON.parse(row.result_json); } catch { return undefined; }
   }
 
   getArtifact(artifactId: string): Artifact | undefined {
@@ -538,6 +647,47 @@ export class ArtifactStore {
       const program = this.db.prepare('SELECT program_json FROM revision_programs WHERE artifact_id = ? AND revision = ?')
         .get(artifactId, Number(row.revision)) as { program_json?: string } | undefined;
       return program?.program_json ? [rowToRevision(row, program.program_json)] : [];
+    });
+  }
+
+  /** Revision metadata without program payloads (history list), newest first when `descending`. */
+  listRevisionMeta(artifactId: string, options: { readonly descending?: boolean } = {}): readonly RevisionMetaRow[] {
+    const order = options.descending ? 'DESC' : 'ASC';
+    const rows = this.db.prepare(`SELECT artifact_id, revision, base_revision, digest, origin, request_id, edited_node_ids_json, title, state_schema_version, state_migration_json, created_at FROM revisions WHERE artifact_id = ? ORDER BY revision ${order}`).all(artifactId) as Record<string, unknown>[];
+    return rows.map((row) => {
+      const edited = typeof row.edited_node_ids_json === 'string' ? JSON.parse(row.edited_node_ids_json) as string[] : undefined;
+      return {
+        artifactId: String(row.artifact_id),
+        revision: Number(row.revision),
+        baseRevision: row.base_revision === null || row.base_revision === undefined ? null : Number(row.base_revision),
+        digest: String(row.digest),
+        origin: row.origin as RevisionOrigin,
+        ...(typeof row.request_id === 'string' ? { requestId: row.request_id } : {}),
+        ...(edited ? { editedNodeIds: edited } : {}),
+        ...(typeof row.title === 'string' ? { title: row.title } : {}),
+        stateSchemaVersion: Number(row.state_schema_version),
+        hasStateMigration: typeof row.state_migration_json === 'string',
+        createdAt: Number(row.created_at),
+      };
+    });
+  }
+
+  /** Record a revision-level idempotency receipt (edit/restore/fork) atomically with its commit. */
+  saveRevisionReceipt(sessionId: string, key: string, result: unknown): void {
+    const now = this.now();
+    this.transaction(() => {
+      this.db.prepare(
+        'INSERT OR IGNORE INTO revision_receipts (session_id, request_key, result_json, created_at) VALUES (?, ?, ?, ?)',
+      ).run(sessionId, key, JSON.stringify(result), now);
+    });
+  }
+
+  /** Update an artifact's title without creating a revision (Fork keeps source title; edits may rename). */
+  setArtifactTitle(artifactId: string, title: string): void {
+    const now = this.now();
+    this.transaction(() => {
+      const res = this.db.prepare('UPDATE artifacts SET title = ?, updated_at = ? WHERE id = ?').run(title, now, artifactId);
+      if (Number(res.changes) !== 1) throw new StoreError('ARTIFACT_NOT_FOUND', `artifact ${artifactId} not found`);
     });
   }
 

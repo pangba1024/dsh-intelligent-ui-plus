@@ -1,15 +1,23 @@
 /**
- * M1 Preview 40-case evaluation set (roadmap §4.2): A8 + B10 + C10 + E12.
+ * Evaluation case sets (roadmap §4.2).
+ *
+ * - M1 Preview gate: 40 cases — A8 + B10 + C10 + E12 (unchanged).
+ * - M2 stable gate: 60 cases — A8 + B10 + C10 + D10 + K10 + E12 (M1 + D + K).
  *
  * E pairs count as one case each; both endpoints run. Every pair covers one
- * of the seven routing themes. In v0.1 Preview the Widget channel is off, so
+ * of the seven routing themes. In v0.x the Widget channel is off, so
  * image/3D "page" requests are expected to fall back to plain text (no
  * ui_render call); they are marked `expectedUi: false` and `unsupportedInV01`.
+ *
+ * D (multi-turn/edit, 10): one starting render, then one edit turn that either
+ * carries an `<iui-edit>` envelope (model content edit through `ui_edit`) or a
+ * Host-level structure/conflict/restore/fork request (client-side checks).
+ * K (artifact lifecycle, 10): render/validation/visibility edge cases.
  */
 import type { Placement } from '../../src/shared/types';
 
-export type EvalCategory = 'A' | 'B' | 'C' | 'E';
-export type EvalEndpointKey = 'single' | 'no-ui' | 'ui';
+export type EvalCategory = 'A' | 'B' | 'C' | 'D' | 'K' | 'E';
+export type EvalEndpointKey = 'single' | 'no-ui' | 'ui' | 'edit' | 'conflict';
 export type TokenMode = 'none' | 'valid' | 'short' | 'missing' | 'duplicate' | 'wrong-revision' | 'malformed';
 
 export interface EvalEndpoint {
@@ -21,10 +29,49 @@ export interface EvalEndpoint {
   readonly program?: string;
   /** Invalid first tool call; the mock model repairs once on its second call. */
   readonly firstAttemptInvalid?: boolean;
+  /** K: emit an unclosed/streaming partial call first that is discarded (never committed). */
+  readonly partialFirstAttempt?: boolean;
+  /** K: after the render success, call ui_render once more with an invalid program (must not commit). */
+  readonly invalidFollowUp?: boolean;
+  readonly edit?: EditPlan;
+  readonly hostAction?: HostActionPlan;
   readonly tokenMode?: TokenMode;
   readonly title?: string;
   /** Not renderable in v0.1 (widgets off): plain-text fallback is correct. */
   readonly unsupportedInV01?: boolean;
+}
+
+/** How a D edit turn is applied. */
+export type EditHostAction =
+  | { readonly kind: 'restore'; readonly toRevision: number }
+  | { readonly kind: 'fork'; readonly sourceRevision: number }
+  | { readonly kind: 'structure'; readonly op: 'delete' | 'reorder'; readonly blockKey: 'delete-button' | 'reorder' }
+  | { readonly kind: 'invalid-edit' };
+
+export interface EditPlan {
+  readonly kind: 'ui_edit';
+  /** Target index in the starting render's root children (0-based). */
+  readonly targetIndex: number;
+  /** The expected edit instruction carried in the `<iui-edit>` envelope. */
+  readonly instruction: string;
+  /** Mini program the mock model returns for mode="blocks". */
+  readonly mockBlock: string;
+  /** When set, the mock model first calls with this stale baseRevision (expect REVISION_CONFLICT, 0 commits). */
+  readonly staleBaseRevision?: number;
+  /** D9: advance the artifact to revision 2 first (concurrent structure edit), then send a baseRevision=1 edit. */
+  readonly advanceBeforeEdit?: boolean;
+  /** Expected node types of the unselected blocks (strict protection). */
+  readonly protectedTypes: readonly string[];
+  /** Client requestId namespace for the block edit (default derived from case id). */
+  readonly requestId?: string;
+}
+
+export interface HostActionPlan {
+  readonly kind: 'host';
+  readonly action: EditHostAction;
+  readonly instruction: string;
+  /** Expectation key for the deterministic judge. */
+  readonly expect: 'restore-content' | 'restore-head' | 'fork-copy' | 'fork-source-unchanged' | 'conflict-current-head' | 'rejected-no-head-change';
 }
 
 export interface EvalCase {
@@ -253,26 +300,119 @@ export const M1_CASES: readonly EvalCase[] = [
     }),
 ];
 
+/* ------------------------------------------------------------ D. multi-turn/edit (10) */
+
+const CHART_BLOCK = 'Card([Chart("bar", [{ month: "Jan", revenue: 1200 }, { month: "Feb", revenue: 1800 }], "month", ["revenue"])], "Revenue")';
+const TABLE_BLOCK = 'Card([Table(["metric", "value"], [{ metric: "Users", value: 1200 }, { metric: "Revenue", value: 48200 }])], "Metrics")';
+const TEXT_BLOCK = 'Card([Text("Revenue grew 12% this quarter", "subtitle")], "Summary")';
+const BUTTON_BLOCK = 'Button("Show details", "primary", { type: "prompt", text: "Show details" })';
+
+const D_CHART_EDIT: EditPlan = {
+  kind: 'ui_edit', targetIndex: 1, instruction: 'Change the bar chart to a line chart and keep the same data',
+  mockBlock: 'Card([Chart("line", [{ month: "Jan", revenue: 1200 }, { month: "Feb", revenue: 1800 }], "month", ["revenue"])], "Revenue")',
+  protectedTypes: ['Card'],
+};
+const D_COLUMN_EDIT: EditPlan = {
+  kind: 'ui_edit', targetIndex: 1, instruction: 'Add a "growth" column to the metrics table',
+  mockBlock: 'Card([Table(["metric", "value", "growth"], [{ metric: "Users", value: 1200, growth: "12%" }, { metric: "Revenue", value: 48200, growth: "8%" }])], "Metrics")',
+  protectedTypes: ['Card'],
+};
+const D_TWO_CARDS_EDIT: EditPlan = {
+  kind: 'ui_edit', targetIndex: 0, instruction: 'Tighten the first card wording; keep it a short summary',
+  mockBlock: 'Card([Text("Revenue grew 12% this quarter — led by renewals", "subtitle")], "Summary")',
+  protectedTypes: ['Card', 'Card'],
+};
+
+function dCase(id: string, theme: string, title: string, prompt: string, program: string, extra: Partial<EvalEndpoint> & { edit?: EditPlan; hostAction?: HostActionPlan } = {}): EvalCase {
+  const endpoint: EvalEndpoint = {
+    key: extra.hostAction ? 'conflict' : 'edit',
+    prompt,
+    expectedUi: true,
+    placement: 'inline',
+    ...(extra.profile ? { profile: extra.profile } : { profile: 'data' }),
+    tokenMode: extra.tokenMode ?? 'valid',
+    title: extra.title ?? title,
+    program,
+    ...(extra.edit ? { edit: extra.edit } : {}),
+    ...(extra.hostAction ? { hostAction: extra.hostAction } : {}),
+  };
+  return { id, category: 'D', theme, title, endpoints: [endpoint] };
+}
+
+export const D_CASES: readonly EvalCase[] = [
+  dCase('D1', 'edit-chart', 'Change chart type', 'Show monthly revenue as a bar chart with a KPI table.', `root = Stack([${TABLE_BLOCK}, ${CHART_BLOCK}])`, { edit: D_CHART_EDIT }),
+  dCase('D2', 'edit-column', 'Add a column', 'Show key metrics in a small table with a summary card.', `root = Stack([${TEXT_BLOCK}, ${TABLE_BLOCK}])`, { edit: D_COLUMN_EDIT }),
+  dCase('D3', 'delete-block', 'Delete a block (zero-model structure edit)', 'Show a revenue summary, a bar chart and a details button.', `root = Stack([${TEXT_BLOCK}, ${CHART_BLOCK}, ${BUTTON_BLOCK}])`, {
+    hostAction: { kind: 'host', action: { kind: 'structure', op: 'delete', blockKey: 'delete-button' }, instruction: 'Delete the details button block', expect: 'conflict-current-head' },
+  }),
+  dCase('D4', 'reorder-blocks', 'Reorder blocks (zero-model structure edit)', 'Show a chart and a summary card for revenue.', `root = Stack([${CHART_BLOCK}, ${TEXT_BLOCK}])`, {
+    hostAction: { kind: 'host', action: { kind: 'structure', op: 'reorder', blockKey: 'reorder' }, instruction: 'Move the summary card above the chart', expect: 'conflict-current-head' },
+  }),
+  dCase('D5', 'restyle', 'Restyle via edit instruction', 'Show the quarterly overview with a summary card and a chart. Use the sample quarterly numbers; do not ask for real data.', `root = Stack([${TEXT_BLOCK}, ${CHART_BLOCK}])`, { edit: D_CHART_EDIT }),
+  dCase('D6', 'rollback', 'Restore an older revision', 'Show a revenue dashboard with a summary and a chart.', `root = Stack([${TEXT_BLOCK}, ${CHART_BLOCK}])`, {
+    hostAction: { kind: 'host', action: { kind: 'restore', toRevision: 1 }, instruction: 'Go back to the first version', expect: 'restore-content' },
+  }),
+  dCase('D7', 'fork', 'Fork from an older revision', 'Show a revenue dashboard with a summary and a chart.', `root = Stack([${TEXT_BLOCK}, ${CHART_BLOCK}])`, {
+    hostAction: { kind: 'host', action: { kind: 'fork', sourceRevision: 1 }, instruction: 'Fork the first version into a separate artifact', expect: 'fork-copy' },
+  }),
+  dCase('D8', 'two-cards', 'Batch edit two cards', 'Show two summary cards and a chart.', `root = Stack([${TEXT_BLOCK}, ${TEXT_BLOCK}, ${CHART_BLOCK}])`, { edit: D_TWO_CARDS_EDIT }),
+  dCase('D9', 'conflict', 'Stale baseRevision conflict', 'Show a revenue summary and chart.', `root = Stack([${TEXT_BLOCK}, ${CHART_BLOCK}])`, { edit: { ...D_CHART_EDIT, staleBaseRevision: 1, advanceBeforeEdit: true } }),
+  dCase('D10', 'strict-protection', 'Strict protection of unselected blocks', 'Show a metrics table, a summary card and a chart.', `root = Stack([${TABLE_BLOCK}, ${TEXT_BLOCK}, ${CHART_BLOCK}])`, { edit: D_CHART_EDIT }),
+];
+
+/* ------------------------------------------------------------ K. lifecycle (10) */
+
+function kCase(id: string, theme: string, title: string, prompt: string, program: string, extra: Partial<EvalEndpoint> = {}): EvalCase {
+  const endpoint: EvalEndpoint = {
+    key: 'single', prompt, expectedUi: true, placement: 'inline', profile: 'data', ...extra, program,
+  };
+  return { id, category: 'K', theme, title, endpoints: [endpoint] };
+}
+
+export const K_CASES: readonly EvalCase[] = [
+  kCase('K1', 'pinned-ref', 'Pinned iui:art_x@rN resolves', 'Show a KPI table for the month.', `root = Stack([${TABLE_BLOCK}])`, { tokenMode: 'valid' }),
+  kCase('K2', 'history-pinned', 'History message keeps its pinned revision', 'Show a revenue summary card.', `root = Stack([${TEXT_BLOCK}])`, { tokenMode: 'valid' }),
+  kCase('K3', 'tail-fallback-missing-token', 'Missing token falls back to turn tail', 'Show a revenue chart inline.', `root = Stack([${CHART_BLOCK}])`, { tokenMode: 'missing' }),
+  kCase('K4', 'tail-fallback-wrong-token', 'Wrong token falls back to turn tail', 'Show a revenue chart inline.', `root = Stack([${CHART_BLOCK}])`, { tokenMode: 'malformed' }),
+  kCase('K5', 'partial-not-committed', 'Streaming partial is never committed', 'Show a revenue dashboard.', `root = Stack([${TEXT_BLOCK}, ${CHART_BLOCK}])`, { partialFirstAttempt: true }),
+  kCase('K6', 'repair-once', 'Validation failure repairs once', 'Show a revenue table.', `root = Stack([${TABLE_BLOCK}])`, { firstAttemptInvalid: true }),
+  kCase('K7', 'invalid-dsl-not-committed', 'Invalid DSL never commits', 'Show a revenue table.', `root = Stack([${TABLE_BLOCK}])`, { invalidFollowUp: true }),
+  kCase('K8', 'append-only', 'Revisions are append-only', 'Show a revenue summary and chart.', `root = Stack([${TEXT_BLOCK}, ${CHART_BLOCK}])`, { tokenMode: 'short' }),
+  kCase('K9', 'failed-batch-no-partial', 'Failed batch leaves no partial revision', 'Show a metrics table.', `root = Stack([${TABLE_BLOCK}])`, { tokenMode: 'duplicate' }),
+  kCase('K10', 'crash-recovery', 'Crash recovery does not block startup', 'Show a revenue chart.', `root = Stack([${CHART_BLOCK}])`, { tokenMode: 'wrong-revision' }),
+];
+
+/** M2 stable gate set: the 40 M1 cases plus D10 + K10 = 60. */
+export const M2_CASES: readonly EvalCase[] = [...M1_CASES, ...D_CASES, ...K_CASES];
+
 export const M1_CASE_IDS = M1_CASES.map(item => item.id);
+export const M2_CASE_IDS = M2_CASES.map(item => item.id);
+
+/** M2 real-model smoke subset (12): representative A/B/C/D/K. */
+export const M2_SMOKE_CASE_IDS: readonly string[] = ['A1', 'B1', 'B3', 'B5', 'B6', 'C1', 'D1', 'D2', 'D5', 'D6', 'K6', 'K7'];
+
 
 /** Representative 12-case real-model smoke subset (>=10; A/B/C/E coverage, both pair endpoints). */
 export const M1_SMOKE_CASE_IDS: readonly string[] = ['A1', 'B1', 'B2', 'B3', 'B4', 'B5', 'B6', 'B7', 'C1', 'C7', 'E1', 'E4'];
 
-export function selectCases(options: { readonly limit?: number; readonly smoke?: boolean } = {}): readonly EvalCase[] {
+export function selectCases(options: { readonly limit?: number; readonly smoke?: boolean; readonly caseSet?: 'm1' | 'm2' } = {}): readonly EvalCase[] {
+  const set = options.caseSet === 'm2' ? M2_CASES : M1_CASES;
   if (options.smoke) {
-    const wanted = new Set(M1_SMOKE_CASE_IDS);
-    return M1_CASES.filter(item => wanted.has(item.id));
+    const wanted = new Set(options.caseSet === 'm2' ? M2_SMOKE_CASE_IDS : M1_SMOKE_CASE_IDS);
+    return set.filter(item => wanted.has(item.id));
   }
-  if (options.limit !== undefined && options.limit > 0) return M1_CASES.slice(0, options.limit);
-  return M1_CASES;
+  if (options.limit !== undefined && options.limit > 0) return set.slice(0, options.limit);
+  return set;
 }
 
-export function caseCounts(): Record<EvalCategory, number> {
+export function caseCounts(cases: readonly EvalCase[] = M1_CASES): Record<EvalCategory, number> {
   return {
-    A: M1_CASES.filter(c => c.category === 'A').length,
-    B: M1_CASES.filter(c => c.category === 'B').length,
-    C: M1_CASES.filter(c => c.category === 'C').length,
-    E: M1_CASES.filter(c => c.category === 'E').length,
+    A: cases.filter(c => c.category === 'A').length,
+    B: cases.filter(c => c.category === 'B').length,
+    C: cases.filter(c => c.category === 'C').length,
+    D: cases.filter(c => c.category === 'D').length,
+    K: cases.filter(c => c.category === 'K').length,
+    E: cases.filter(c => c.category === 'E').length,
   };
 }
 

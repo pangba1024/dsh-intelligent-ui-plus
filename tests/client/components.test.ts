@@ -4,34 +4,35 @@ import { defaultState } from '../../src/components/view-model';
 import { ConfirmDialog, IuiFence, IuiTurnTail, WidgetContent } from '../../src/client/components';
 import type { IuiApi } from '../../src/client/api';
 import { mountRegistry } from '../../src/client/mount-registry';
+import { widgetUpdates } from '../../src/client/widget-updates';
 import type { WidgetPayload, FenceResponse, TurnTailResponse, StateResponse, IntentResponse } from '../../src/shared/wire';
 import type { StateBucket } from '../../src/shared/types';
 import { createElement, createTestRenderer, findAll, textOf } from '../support/react-stub';
 
-function makeWidget(dsl: string, id = 'w1'): WidgetPayload {
+function makeWidget(dsl: string, id = 'w1', revision = 1): WidgetPayload {
   const compiled = compileProgram(dsl, { dataRefs: 'any' });
   expect(compiled.ok, JSON.stringify(compiled.errors)).toBe(true);
   const program = compiled.program!;
   const defaults = defaultState(program);
   const bucket: StateBucket = {
     schemaVersion: 1, artifactId: 'art_1', scope: 'artifact', scopeId: 'art_1',
-    stateSchemaVersion: 1, revisionBase: 1, stateVersion: 1, updatedAt: 1, value: defaults,
+    stateSchemaVersion: 1, revisionBase: revision, stateVersion: 1, updatedAt: 1, value: defaults,
   };
   return {
     widgetId: id,
-    ref: 'iui:art_1@r1',
+    ref: `iui:art_1@r${revision}`,
     instance: {
-      schemaVersion: 1, widgetId: id, instanceKey: 'k', artifactId: 'art_1', revision: 1,
+      schemaVersion: 1, widgetId: id, instanceKey: 'k', artifactId: 'art_1', revision,
       sessionId: 's1', runId: 'r1', turnId: '1', messageId: null, toolCallId: null,
       placement: 'inline', displayMode: 'inline', instanceRole: 'primary', createdAt: 1,
     },
     artifact: {
       schemaVersion: 1, id: 'art_1', ownerSessionId: 's1', kind: 'catalog', title: 'Test',
-      headRevision: 1, createdAt: 1, updatedAt: 1, status: 'ready',
+      headRevision: revision, createdAt: 1, updatedAt: 1, status: 'ready',
     },
     revision: {
-      schemaVersion: 1, artifactId: 'art_1', revision: 1, baseRevision: null, programSchemaVersion: 1,
-      digest: 'd1', origin: 'generate', styleRef: { kind: 'builtin', layout: 'card' },
+      schemaVersion: 1, artifactId: 'art_1', revision, baseRevision: revision > 1 ? revision - 1 : null, programSchemaVersion: 1,
+      digest: `d${revision}`, origin: 'generate', styleRef: { kind: 'builtin', layout: 'card' },
       stateSchemaVersion: 1, createdAt: 1,
     },
     program,
@@ -63,6 +64,7 @@ const tick = () => new Promise(resolve => setTimeout(resolve, 0));
 
 beforeEach(() => {
   mountRegistry.clear();
+  widgetUpdates.clear();
 });
 
 describe('ConfirmDialog', () => {
@@ -247,6 +249,60 @@ describe('IuiTurnTail', () => {
     const renderer = createTestRenderer(createElement(IuiTurnTail, { turn: { turn: 1 }, sessionId: 's1', api }));
     await tick();
     expect(renderer.tree).toBeNull();
+  });
+});
+
+describe('Widget refresh after a Host revision change', () => {
+  it('updates an existing mount when a fence resolves to a newer revision (e.g. after ui_edit)', async () => {
+    const oldWidget = makeWidget('root = Stack([Text("Old UI")])', 'w1', 1);
+    const newWidget = makeWidget('root = Stack([Text("New UI")])', 'w1', 2);
+    const api = fakeApi({
+      fence: vi.fn(async (_sessionId: string, content: string): Promise<FenceResponse> => (
+        content.includes('@r2')
+          ? {
+            kind: 'pointer', widgetId: 'w1', widget: newWidget, placement: 'inline', mount: 'fence',
+            reason: 'duplicate-token', ui: newWidget.ui,
+          }
+          : {
+            kind: 'mount', widgetId: 'w1', widget: oldWidget, placement: 'inline', mount: 'fence', ui: oldWidget.ui,
+          }
+      )),
+    });
+    const renderer = createTestRenderer(createElement('div', null,
+      createElement(IuiFence, { key: 'a', lang: 'iui', code: 'iui:art_1@r1', sessionId: 's1', api }),
+      createElement(IuiFence, { key: 'b', lang: 'iui', code: 'iui:art_1@r2', sessionId: 's1', api })));
+    await tick();
+    await tick();
+    expect(textOf(renderer.tree)).toContain('New UI');
+    expect(textOf(renderer.tree)).not.toContain('Old UI');
+    expect(findAll(renderer.tree!, n => n.props['data-iui-widget-host'] !== undefined)).toHaveLength(1);
+  });
+
+  it('keeps the current revision when a stale payload arrives late', async () => {
+    const current = makeWidget('root = Stack([Text("Current UI")])', 'w1', 3);
+    const stale = makeWidget('root = Stack([Text("Stale UI")])', 'w1', 2);
+    const api = fakeApi();
+    const renderer = createTestRenderer(createElement(WidgetContent, { sessionId: 's1', widget: current, api }));
+    widgetUpdates.publish('s1', stale);
+    await tick();
+    expect(textOf(renderer.tree)).toContain('Current UI');
+    expect(textOf(renderer.tree)).not.toContain('Stale UI');
+
+    const newer = makeWidget('root = Stack([Text("Newer UI")])', 'w1', 4);
+    widgetUpdates.publish('s1', newer);
+    await tick();
+    expect(textOf(renderer.tree)).toContain('Newer UI');
+  });
+
+  it('ignores updates addressed to another widget or session', async () => {
+    const widget = makeWidget('root = Stack([Text("Mine")])', 'w1', 1);
+    const other = makeWidget('root = Stack([Text("Other")])', 'w2', 2);
+    const renderer = createTestRenderer(createElement(WidgetContent, { sessionId: 's1', widget, api: fakeApi() }));
+    widgetUpdates.publish('s1', other);
+    widgetUpdates.publish('s2', makeWidget('root = Stack([Text("Other session")])', 'w1', 2));
+    await tick();
+    expect(textOf(renderer.tree)).toContain('Mine');
+    expect(textOf(renderer.tree)).not.toContain('Other');
   });
 });
 

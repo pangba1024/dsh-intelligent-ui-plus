@@ -45,6 +45,12 @@ import { RenderBindingEngine, type BindingSnapshot } from './binding';
 import { DataRefRegistry, DEFAULT_DATAREF_TTL_MS, DATAREF_ID_PATTERN } from './dataref';
 import { StateBucketStore } from './state-store';
 import { ArtifactStore, StoreError, type CrashInjector } from './store';
+import {
+  diffArtifact, editArtifact, forkArtifact, listArtifactRevisions, restoreArtifact, structureArtifact,
+  toUiEditResult, type IuiHost,
+} from './versioning';
+import type { DiffResponse, ExportResponse, RevisionsResponse, RevisionMutationResult, UiEditResult } from '../shared/wire';
+import { exportArtifact } from './export';
 
 const MAX_PROMPT_SECTION_BYTES = 8 * 1024;
 const MAX_TITLE_CHARS = 120;
@@ -429,7 +435,7 @@ export class IuiService {
       '- Pass a complete program in `program` (OpenUI DSL string or JSON tree). Send the full program on the first call — no empty placeholder Table/Chart/Form waiting for a later call; retry only after `ok:false`. Never emit HTML, JavaScript or CSS in native artifacts.',
       '- Optional args: `placement` ("inline" default, "tail", "document"), `title`, `profile`, `requestId`.',
       '- The program root must be a container (Stack, Grid, Card, Tabs, Accordion); wrap a lone Table, Chart, Code or Text in `Stack([...])`.',
-      '- DSL syntax: positional args follow the catalog signature, optional props go in one trailing `{ key: value }` object (or `key=value`). Use single-line double-quoted strings with \\n escapes and escaped quotes written once as \\" (not \\\\"); no raw newlines or triple quotes inside strings. Object keys with spaces must be quoted.',
+      '- DSL syntax: one statement per line (separate statements with a newline, never `;` — `a = ...; b = ...` parses as one broken statement). Positional args follow the catalog signature, optional props go in one trailing `{ key: value }` object (or `key=value`). Use single-line double-quoted strings with \\n escapes and escaped quotes written once as \\" (not \\\\"); no raw newlines or triple quotes inside strings. Object keys with spaces must be quoted.',
       '- ComponentRef props (`Choice.options`, `Tabs.tabs[].content`, `Accordion.items[].content`) take component references, not plain strings: define nodes like `optA = Text("Book hotel")` and pass `Choice([optA, optB])`, or pass inline calls like `content: Markdown("...")`.',
       '- Chart: `Chart(kind, data, x, series, { title })` where data is an array of row objects like `[{month: "Jan", revenue: 12}]` — not Chart.js `{labels, datasets}`. Omit `dataRef` unless the prompt gives an actual `tool:<callId>`; never pass a title/summary string in the `dataRef` slot. Table: `columns` is an array of column-key strings and `rows` is an array of objects keyed by those columns.',
       '- Use only props declared in the signatures; optional props go in the trailing `{ ... }` object. Do not invent props (e.g. `selectable`, `emptyText`, `placeholder` on Table) or extra positional args. `Choice(options, { multiple, title, name })` takes options only, then named props. A request for a filterable table/grid is just `Table(columns, rows, { caption })` — filtering/sorting are built in; no extra filter widget is required.',
@@ -440,6 +446,7 @@ export class IuiService {
       'This is mandatory: if ui_render returned ok:true, your final answer MUST include that exact ```iui fence with the returned ref; never invent an artifact id or token, and never write an iui fence when no ui_render call succeeded in this turn. A missing/wrong token falls back to the turn tail.',
       '- If `ui_render` returns ok:false, read `errors`/`fixes`, fix the program and call `ui_render` once more; if it still fails, answer in plain Markdown without an iui fence.',
       '- DataRefs: `@Data("tool:<callId>")` only resolves allowlisted structured tool results from this session. Do not invent DataRef ids.',
+      '- Editing: on an <iui-edit> envelope (or a request to change an existing artifact), call `ui_edit` with its artifactId/baseRevision/targets. mode="blocks": one mini program per target, unselected blocks unchanged; "patch": nodeId ops (setProps/insert/move/reorder/delete/duplicate); "program": whole-page rewrite only. Never edit without a baseRevision from the envelope or last tool result.',
       '- Widgets are disabled in this version: never call ui_widget and never output raw HTML.',
     ].join('\n');
     return truncateUtf8(text, MAX_PROMPT_SECTION_BYTES);
@@ -488,6 +495,16 @@ export class IuiService {
     if (receiptKey) {
       const stored = this.store.getReceipt(sessionId, receiptKey);
       if (isRecord(stored) && stored.ok === true) return stored as unknown as UiRenderSuccess;
+    }
+    if (requestId) {
+      // A requestId already used by an edit/restore/fork cannot be reused for a new render (REQUEST_CONFLICT).
+      const used = this.store.getRevisionReceipt(sessionId, `request:${requestId}`)
+        ?? this.store.getRevisionReceipt(sessionId, `op:${requestId}`);
+      if (used !== undefined) {
+        return failure('REQUEST_CONFLICT', `requestId "${requestId}" was already used by a different operation`, {
+          path: 'requestId', repairHint: 'Use a fresh requestId for a new render.',
+        });
+      }
     }
 
     if (input.program === undefined || input.program === null) {
@@ -634,6 +651,7 @@ export class IuiService {
     const digest = compiled.digest ?? programDigest(program);
     const title = titleFromProgram(program, input.title);
     const artifactId = this.generateArtifactId();
+    const revisionReceiptKey = requestId ? `request:${requestId}` : null;
     const beforeSnapshot = this.engine.snapshot();
 
     let registered: ReturnType<RenderBindingEngine['registerRender']>;
@@ -702,6 +720,7 @@ export class IuiService {
         stateSchemaVersion: 1,
         bindingSnapshot: this.engine.snapshot(),
         ...(receiptKey ? { receipt: { sessionId, key: receiptKey, result: success } } : {}),
+        ...(revisionReceiptKey ? { revisionReceipt: { sessionId, key: revisionReceiptKey, result: success } } : {}),
         ...(this.crash ? { crash: this.crash } : {}),
       });
       counters.total += 1;
@@ -739,7 +758,7 @@ export class IuiService {
   // Fence / turnTail / widget payloads
   // ---------------------------------------------------------------------------
 
-  private persistBinding(): void {
+  persistBinding(): void {
     this.store.saveBindingSnapshot(this.engine.snapshot());
   }
 
@@ -820,7 +839,7 @@ export class IuiService {
     return { ok: true, widget };
   }
 
-  private buildWidgetPayload(widgetId: string, sessionId: string): WidgetPayload | null {
+  buildWidgetPayload(widgetId: string, sessionId: string): WidgetPayload | null {
     const instance = this.engine.getInstance(widgetId);
     if (!instance || instance.sessionId !== sessionId) return null;
     const artifact = this.store.getArtifact(instance.artifactId);
@@ -835,6 +854,7 @@ export class IuiService {
     try {
       const ensured = this.stateStore.ensureBusinessBucket(artifact, {
         revision: artifact.headRevision,
+        stateSchemaVersion: head ? head.stateSchemaVersion : revision.stateSchemaVersion,
         defaults: headProgram.state,
         now: this.now(),
       });
@@ -867,7 +887,7 @@ export class IuiService {
   // StateBucket routes
   // ---------------------------------------------------------------------------
 
-  private requireOwnedArtifact(sessionId: string, artifactId: string):
+  requireOwnedArtifact(sessionId: string, artifactId: string):
     { ok: true; artifact: NonNullable<ReturnType<ArtifactStore['getArtifact']>> } | { ok: false; error: WireError } {
     if (!nonEmptyString(sessionId)) return { ok: false, error: { code: 'INVALID_INPUT', message: 'sessionId is required' } };
     if (!nonEmptyString(artifactId)) return { ok: false, error: { code: 'INVALID_INPUT', message: 'artifactId is required', path: 'artifactId' } };
@@ -900,6 +920,12 @@ export class IuiService {
     return revision && revision.program.kind === 'catalog' ? revision.program.state : undefined;
   }
 
+  /** State schema version declared by the artifact's head revision (business state follows the head). */
+  private stateSchemaVersionForArtifact(artifact: { id: string; headRevision: number }): number {
+    const revision = this.store.getRevision(artifact.id, artifact.headRevision);
+    return revision ? revision.stateSchemaVersion : 1;
+  }
+
   getState(request: StateGetRequest): StateResponse {
     const owned = this.requireOwnedArtifact(request.sessionId, request.artifactId);
     if (!owned.ok) return { ok: false, error: owned.error };
@@ -911,6 +937,7 @@ export class IuiService {
     if (stateClass === 'business') {
       const result = this.stateStore.ensureBusinessBucket(owned.artifact, {
         revision: owned.artifact.headRevision,
+        stateSchemaVersion: this.stateSchemaVersionForArtifact(owned.artifact),
         defaults: this.defaultsForArtifact(owned.artifact),
         now,
       });
@@ -958,6 +985,7 @@ export class IuiService {
     if (stateClass === 'business') {
       const ensured = this.stateStore.ensureBusinessBucket(owned.artifact, {
         revision: owned.artifact.headRevision,
+        stateSchemaVersion: this.stateSchemaVersionForArtifact(owned.artifact),
         defaults,
         now,
       });
@@ -1059,6 +1087,92 @@ export class IuiService {
       if (first !== undefined) this.intentRate.delete(first);
     }
     return { ok: true, status: 'dispatched' };
+  }
+
+  // ---------------------------------------------------------------------------
+  // M2: editing and version management (delegates to ./versioning)
+  // ---------------------------------------------------------------------------
+
+  private host(): IuiHost {
+    return {
+      store: this.store,
+      stateStore: this.stateStore,
+      bindingEngine: this.engine,
+      now: this.now,
+      crash: this.crash,
+      isEnabledForSession: (sessionId) => this.isEnabledForSession(sessionId),
+      clientUiConfig: (sessionId) => this.clientUiConfig(sessionId),
+      requireOwnedArtifact: (sessionId, artifactId) => this.requireOwnedArtifact(sessionId, artifactId),
+      buildWidgetPayload: (widgetId, sessionId) => this.buildWidgetPayload(widgetId, sessionId),
+      persistBinding: () => this.persistBinding(),
+      dataRefIdsForSession: (sessionId) => this.dataRefs.idsForSession(sessionId),
+      resolveDataRefForExport: (id, sessionId, artifactId) => {
+        const resolved = this.dataRefs.dataFor({ id, sessionId, artifactId, now: this.now() });
+        return resolved.ok ? { id, columns: resolved.ref.columns, rows: resolved.ref.rows, readOnly: true } : null;
+      },
+    };
+  }
+
+  /** `POST /api/iui-plus/export`: local HTML/JSON/Markdown export (no remote calls). */
+  exportArtifact(raw: unknown): ExportResponse | { readonly ok: false; readonly error: WireError } {
+    return exportArtifact(this.host(), raw);
+  }
+
+  /** `POST /api/iui-plus/artifact/structure`: zero-model deterministic structure edit. */
+  structureArtifact(raw: unknown): RevisionMutationResult {
+    return structureArtifact(this.host(), raw);
+  }
+
+  /** `POST /api/iui-plus/artifact/edit` (Host editor path; same rules as `ui_edit`). */
+  editArtifact(raw: unknown): RevisionMutationResult {
+    return editArtifact(this.host(), raw);
+  }
+
+  /** `ui_edit` model tool: same rules as `editArtifact`, sessionId comes from the tool execution context. */
+  applyEditTool(input: unknown, exec: { readonly sessionId: string; readonly toolCallId?: string | null }): UiEditResult {
+    const sessionId = nonEmptyString(exec.sessionId);
+    if (!sessionId) {
+      const missing: UiEditResult = {
+        ok: false,
+        error: { code: 'INVALID_INPUT', message: 'ui_edit requires a session identity' },
+        errors: [{ code: 'INVALID_INPUT', path: 'session', message: 'missing agent/session identity' }],
+        warnings: [], fixes: [], repairHint: 'Call ui_edit from an active session.',
+      };
+      return missing;
+    }
+    if (!this.isEnabledForSession(sessionId)) {
+      return {
+        ok: false,
+        error: { code: 'DENIED', message: 'Intelligent UI+ is turned off for this session' },
+        errors: [], warnings: [], fixes: [], repairHint: 'Answer in plain Markdown without editing artifacts.',
+      };
+    }
+    const raw = isRecord(input) ? input : {};
+    const mode = raw.mode === 'program' || raw.mode === 'patch' || raw.mode === 'blocks' ? raw.mode : 'blocks';
+    // The tool call id makes retries of the same call idempotent even without requestId.
+    const requestId = nonEmptyString(raw.requestId) ?? (nonEmptyString(exec.toolCallId) ? `tool:${exec.toolCallId}` : undefined);
+    const result = this.editArtifact({ ...raw, ...(requestId ? { requestId } : {}), sessionId });
+    return toUiEditResult(result, mode, requestId);
+  }
+
+  /** `POST /api/iui-plus/artifact/restore`: append a new revision copying an old one. */
+  restoreArtifact(raw: unknown): RevisionMutationResult {
+    return restoreArtifact(this.host(), raw);
+  }
+
+  /** `POST /api/iui-plus/artifact/fork`: create a NEW artifact from a source revision; source untouched. */
+  forkArtifact(raw: unknown): RevisionMutationResult {
+    return forkArtifact(this.host(), raw);
+  }
+
+  /** `GET /api/iui-plus/artifact/revisions`: revision history metadata (newest first). */
+  listArtifactRevisions(sessionId: string, artifactId: string): RevisionsResponse | RevisionMutationResult {
+    return listArtifactRevisions(this.host(), sessionId, artifactId);
+  }
+
+  /** `GET /api/iui-plus/artifact/diff`: structural diff keyed by nodeId. */
+  diffArtifact(query: { sessionId: string; artifactId: string; from: number; to: number }): DiffResponse | RevisionMutationResult {
+    return diffArtifact(this.host(), query);
   }
 
   stats(): IuiServiceStats {

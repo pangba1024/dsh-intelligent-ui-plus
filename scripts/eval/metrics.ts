@@ -9,6 +9,13 @@ export const M1_GATE_THRESHOLDS = Object.freeze({
   artifactVisibleMin: 0.95,
 });
 
+/** M2 stable-gate thresholds (roadmap §4.2/§M2): 60 cases, first-pass >= 95%, visibility >= 98%. */
+export const M2_GATE_THRESHOLDS = Object.freeze({
+  firstPassParamValidMin: 0.95,
+  routingPairMin: 0.9,
+  artifactVisibleMin: 0.98,
+});
+
 export const WILSON_Z_95 = 1.96;
 
 export interface WilsonMetric {

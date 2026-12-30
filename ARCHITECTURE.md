@@ -17,10 +17,13 @@ src/components/  14 native components (manifest, view-model, pure interaction ru
 src/sandbox/     default-off Widget channel: srcdoc + CSP + opaque-origin iframe,
                  token handshake, message protocol
 src/bridge/      Host service, SQLite artifact/state stores, read-only DataRefs,
-                 owner-only HTTP routes, ui_render tool
-src/index.ts     Host entry (name, inject, Config, apply)
+                 owner-only HTTP routes, ui_render + ui_edit tools, versioning
+                 (structure/edit/restore/fork/diff/revisions), static export
+src/index.ts     Host entry (name, inject, Config, apply); per-agent ui_edit gating
 src/client/      DSH Web client entry (name, inject, apply): fence/turnTail slot glue,
-                 optimistic state sync, Native Bridge + confirmation dialog
+                 optimistic state sync, Native Bridge + confirmation dialog, artifact
+                 editor UI, revision history/diff/restore/fork, export downloads and
+                 widget refresh broadcasts
 ```
 
 - Host → Client communication goes through the protocol types in `shared` and the
@@ -29,13 +32,22 @@ src/client/      DSH Web client entry (name, inject, apply): fence/turnTail slot
   default-off surface in `src/sandbox/`; in v0.1 the client and components do not import
   it, no widget iframe is created, and `ui_widget` is not registered.
 - `@openuidev/lang-core` (1.3.0, devDependency -> bundled into Host) is the parser.
-  Own code only adds `ParseGuard`/`ParserAdapter`, compiler, validator.
+  Its `zod` 4.6.x runtime is an explicit build-time devDependency (`^4.6.7`), bundled
+  into `lib/index.js` by `scripts/build.mjs` and never a runtime/peer dependency, so
+  plugin users do not install zod separately. Own code only adds
+  `ParseGuard`/`ParserAdapter`, compiler, validator.
 - Reach for a new dependency only with an explicit decision; keep the Host runtime
-  dependencies external in `scripts/build.mjs`.
-- Verification status: unit/integration tests (30 files / 483 tests), the deterministic
-  M1 mock evaluation, the real `deepseek-flash` smoke and 40×3 acceptance run (all three
-  M1 gates passed on 2026-12-25) and the client bundle budget are in place; details are
-  maintained in the M1 execution plan.
+  dependencies external in `scripts/build.mjs` (build-time devDependencies used by the
+  Host implementation stay bundled, and the build fails if `zod` leaks into a runtime
+  dependency or an external import).
+- Verification status: unit/integration tests (35 files / 594 tests), the deterministic
+  M1 and M2 mock evaluations (M2 60×3 passes all gates), the client bundle budget, and
+  live DSH Web end-to-end verification against a source-launched `0.3.0-rc.2` with an
+  isolated `DSH_HOME` and mock provider (M2: 38/38 checks, 2026-12-30). The real
+  `deepseek-flash` M2 60×3 run (2026-12-30) passed 59/60 M2 checks but missed the
+  first-pass and visibility gates due to model-side invalid programs (M1 real gates
+  passed); results and residual failures are recorded truthfully in the M1/M2
+  execution plans under `internal-docs/dev-plan/`.
 
 ## 2. Component registry
 
@@ -63,7 +75,7 @@ src/client/      DSH Web client entry (name, inject, apply): fence/turnTail slot
 | Package | `dsh-intelligent-ui-plus`; plugin name `intelligent-ui-plus` |
 | Fence key | `iui` (no `openui` fences) |
 | Chat reference | `iui:art_<base36>@r<N>` pinned (canonical); short `iui:art_<base36>` is a hint resolving the primary revision; missing/wrong tokens fall back to turnTail |
-| Tools | v0.1 implements `ui_render` and `/ui [on|off|status]`; `ui_widget` and `ui_edit` are not implemented/registered (widget channel code is default-off) |
+| Tools | `ui_render`, `ui_edit` and `/ui [on|off|status]` are implemented; `ui_edit` is masked per agent except on turns whose confirmed user message carries an `<iui-edit>` envelope; `ui_widget` stays unregistered (widget channel code is default-off) |
 | IDs | `artifactId` = `art_<base36>`; `widgetId` = `wgt_<...>`; `nodeId` = `n_<...>`; all Host-generated and persisted, never path-derived |
 | Instance key | `(sessionId, messageId, widgetId)`; client map key `sessionId/messageId/widgetId` |
 | State counters | `stateVersion` (optimistic lock), `revisionBase`; stale write → `STATE_CONFLICT` / HTTP 409 (no last-write-wins) |
@@ -78,6 +90,19 @@ Entities (four, separate): **Artifact** (content identity + `headRevision` only)
 `displayMode` never belong to the Artifact; switching `displayMode` creates no revision.
 HTTP routes under `/api/iui-plus/` are owner-only, bounded (64 KiB body) and
 `cache-control: no-store`.
+
+Editing routes under `/api/iui-plus/`: `artifact/structure` (zero-model structure ops),
+`artifact/edit` (Host edit entry), `artifact/restore`, `artifact/fork`, `artifact/diff`,
+`artifact/revisions`, and `export` (HTML/JSON/Markdown, local only). All revision writes
+carry `baseRevision` and an idempotency key (`requestId`/`operationId`); stale writes
+return `REVISION_CONFLICT` with `currentHead` (or `TARGET_STALE`), key reuse with a
+different body returns `REQUEST_CONFLICT`, and failed batches commit nothing. Restore
+appends a new revision (`origin: restore`); fork creates a new Artifact at revision 1
+(`origin: fork`, `forkedFrom` recorded) without copying business state and leaves the
+source unchanged. A revision may bump `stateSchemaVersion` by at most 1 with an optional
+deterministic `stateMigration`, validated before the revision commits and applied with
+it (failure → `STATE_MIGRATION_INVALID`, revision and old state untouched). Existing RenderInstances are repointed
+to the new head revision with the same `widgetId`.
 
 ## 4. Widget channel and Native Bridge
 
@@ -141,6 +166,12 @@ HTTP routes under `/api/iui-plus/` are owner-only, bounded (64 KiB body) and
 - Host `turnTail` always re-presents tail/document artifacts not visible via an inline
   token, and fallback-mounts inline artifacts whose token is missing/malformed/stale
   (reusing the same `widgetId`); the model's original message text is never edited.
+  When an edit/restore repoints an inline instance to a newer revision, its old pinned
+  body token no longer matches; `turnTail` detects the stale fence mount (mounted
+  revision vs current revision) and presents the instance as a fallback instead of
+  hiding it after reload. Refreshed widgets published by later fences/turnTail updates
+  refresh mounted widgets in place, and older revisions are never allowed to replace a
+  newer payload.
 - Inline artifacts render as complete validated trees; the renderer has an error
   boundary per artifact and explicit empty/error states.
 - The older Widget streaming field order (`title → ... → jsExpressions`) remains a

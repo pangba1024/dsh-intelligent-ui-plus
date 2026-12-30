@@ -37,6 +37,9 @@
     "eval:m1": "node scripts/eval-m1.mjs --stage mock --repeat 3",
     "eval:real": "node scripts/eval-m1.mjs --stage api --repeat 3",
     "smoke:m1": "node scripts/eval-m1.mjs --stage api --smoke --repeat 1",
+    "eval:m2": "node scripts/eval-m1.mjs --stage mock --case-set m2 --repeat 3",
+    "eval:m2:real": "node scripts/eval-m1.mjs --stage api --case-set m2 --repeat 3",
+    "smoke:m2": "node scripts/eval-m1.mjs --stage api --case-set m2 --smoke --repeat 1",
     "check:bundle": "node scripts/bundle-budget.mjs",
     "check": "npm run typecheck && npm run test && npm run build && npm run check:bundle",
     "pack:check": "npm pack --dry-run --json",
@@ -80,7 +83,8 @@
     "@types/node": "^26.6.12",
     "esbuild": "^0.28.2",
     "typescript": "^7.0.2",
-    "vitest": "^5.1.2"
+    "vitest": "^5.1.2",
+    "zod": "^4.6.7"
   },
   "allowScripts": {
     "esbuild": true,

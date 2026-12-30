@@ -6,16 +6,23 @@ Generative, durable interactive UI for **DeepSeek Harness (DSH) Web** — answer
 contain inline interactive artifacts and turn-tail dashboards, forms and diagrams
 instead of only static Markdown.
 
-> **Status: v0.1 Preview (M1 implementation).** `ui_render`, the 14 native components,
-> inline `iui` blocks, turn-tail fallback, `/ui`, durable SQLite artifacts/revisions,
-> local-first state with optimistic concurrency, read-only DataRefs, native confirmation
-> and the security/accessibility baseline are implemented and covered by the test suite.
-> The Widget channel stays **off by default** (`ui_widget` is not registered or exposed).
-> Live DSH Web verification against a source-launched DSH Web `0.3.0-rc.2` (isolated
-> profile, mock provider) and the real `deepseek-flash` smoke (12 cases) and 40-case ×3
-> acceptance evaluation have passed the three M1 gates (90.5% first-pass parameter
-> validity, 97.2% routing pairs, 98.8% artifact visibility). See
-> [Quick start](docs/quick-start.md) and [Usage guide](docs/usage.md).
+> **Status: v0.1 Preview + M2 editing/versioning implementation.** `ui_render`, the 14
+> native components, inline `iui` blocks, turn-tail fallback, `/ui`, durable SQLite
+> artifacts/revisions, local-first state with optimistic concurrency, read-only DataRefs,
+> native confirmation, the security/accessibility baseline, and the M2 editing surface
+> (structure edits, gated `ui_edit`, history/diff/restore/fork, state migration and
+> HTML/JSON/Markdown export) are implemented and covered by the test suite (35 files /
+> 594 tests). The Widget channel stays **off by default** (`ui_widget` is not registered
+> or exposed). Live DSH Web verification against a source-launched DSH Web `0.3.0-rc.2`
+> (isolated profile, mock provider) passed the M2 end-to-end checks on 2026-12-30; the
+> deterministic M2 mock evaluation (60 cases ×3) passes all gates. The M1 real
+> `deepseek-flash` smoke and 40×3 acceptance evaluation passed all three M1 gates
+> (90.5% first-pass parameter validity, 97.2% routing pairs, 98.8% artifact visibility).
+> The real M2 `deepseek-flash` evaluation (60 cases ×3, 2026-12-30) did not pass the
+> M2 gates (first-pass 88.9% vs 95%, artifact visible 97.4% vs 98%; routing pairs
+> 97.2% passed; 59/60 M2 checks), with all residual failures attributable to model
+> behavior; details are in the M2 execution plan. See [Quick start](docs/quick-start.md) and
+> [Usage guide](docs/usage.md).
 
 ## What it does
 
@@ -37,15 +44,27 @@ instead of only static Markdown.
   fallback still makes the artifact visible without editing the model's text.
 - **Confirmation before outbound actions**: prompts to the model require a native
   confirmation dialog outside any artifact; links are `https://` only.
+- **Editing and version history**: an artifact editor supports zero-model structure
+  edits (reorder, duplicate, delete), confirmed instruction-driven content edits through
+  `ui_edit` (`blocks`/`patch`/`program`), revision history with diff, restore (append a
+  new revision) and fork (new artifact from an older revision). Every write carries
+  `baseRevision`; stale writes return `REVISION_CONFLICT`/`TARGET_STALE` and never
+  overwrite newer data. `ui_edit` is offered to the model only on turns whose confirmed
+  user message contains an `<iui-edit>` envelope. See
+  [Usage guide](docs/usage.md#editing-revisions-and-export).
+- **Export**: local HTML (offline, static, no scripts or network), JSON (re-importable
+  program tree) and Markdown; business state, credentials and raw DataRef data are
+  omitted by default.
 - **Read-only DataRefs**: structured tool results from an explicit Host allowlist can
   populate tables/charts; metadata, credentials and cross-session data are excluded.
-- **Widget channel off in v0.1**: the sandbox/srcdoc/CSP/token code path exists for
+- **Widget channel off by default**: the sandbox/srcdoc/CSP/token code path exists for
   future work and is tested, but models and clients never expose or create widget
   iframes in this release.
 
 First release targets **DSH Web only** and **`deepseek-flash` / DeepSeek V4.1 Flash**.
-Other hosts and models are best-effort. Not yet included: `ui_edit`, fork/templates,
-full export pipelines, PiP, `Image`/`Diff`, MCP Apps compatibility.
+Other hosts and models are best-effort. Not yet included: `ui_widget`, the broader M3
+data/action registries and server-authoritative refresh, PiP/PNG export,
+`Image`/`Diff`, MCP Apps compatibility.
 
 ## Requirements
 
@@ -92,7 +111,7 @@ plugin (`npm run build` / `npm run check`) after each change, then restart or
 reload the DSH Web profile. For isolated verification, point `DSH_HOME` at a
 temporary directory so your daily DSH profile and data are not touched. 
 
-## Usage (v0.1 Preview)
+## Usage
 
 ```text
 /ui status
@@ -105,7 +124,10 @@ Plot monthly revenue as a line chart.
 `/ui` reports whether rendering is on for the session; `/ui off` stops new artifacts
 while keeping existing ones visible; `/ui on` re-enables it when globally enabled.
 Models decide when to call `ui_render`; ask explicitly for a UI if a response stays
-plain text. Widgets/HTML/3D/image requests fall back to text in v0.1.
+plain text. Click **Edit** on any artifact to reorder/duplicate/delete blocks, send a
+confirmed edit instruction to the model, browse revision history, diff, restore, fork
+or export HTML/JSON/Markdown. Widgets/HTML/3D/image requests fall back to text; widgets
+stay off.
 
 See the [Quick start](docs/quick-start.md) for installation, configuration keys and
 troubleshooting, and the [Usage guide](docs/usage.md) for components, state,
@@ -134,6 +156,9 @@ npm run smoke:m0       # 5 fixture pages + temporary fixture binding/fallback ma
 npm run eval:m1        # deterministic 40-case x3 evaluation (A/B/C/E, no network)
 npm run eval:real      # real deepseek-flash 40-case x3 (needs DEEPSEEK_API_KEY)
 npm run smoke:m1       # real deepseek-flash 12-case smoke (needs DEEPSEEK_API_KEY)
+npm run eval:m2        # deterministic 60-case x3 M2 evaluation (editing/versioning)
+npm run eval:m2:real   # real deepseek-flash 60-case x3 M2 run (needs DEEPSEEK_API_KEY)
+npm run smoke:m2       # real deepseek-flash 12-case M2 smoke (needs DEEPSEEK_API_KEY)
 npm run pack:check
 ```
 
@@ -150,10 +175,10 @@ src/client/index.ts     Browser plugin entry (bundled for DSH Web)
 src/shared/             Host/client shared constants, types, tokens
 src/core/               parser adapter/ParseGuard, compiler, validator, profiles, registry
 src/components/         14 native component manifests + React renderer/view-model
-src/bridge/             Host service, SQLite stores, DataRefs, routes, ui_render tool
+src/bridge/             Host service, SQLite stores, DataRefs, routes, ui_render/ui_edit tools, versioning, export
 src/sandbox/            default-off Widget channel: CSP, srcdoc, protocol, iframe mount
 scripts/build.mjs       esbuild build
-scripts/eval/           M1 evaluation cases, harness, DeepSeek adapter, CLI
+scripts/eval/           M1/M2 evaluation cases, harness, DeepSeek adapter, CLI
 docs/                   published Quick start and usage guide
 tests/                  Vitest tests
 internal-docs/          Research and design docs (not published)
@@ -164,7 +189,7 @@ internal-docs/          Research and design docs (not published)
 - **v0.1 Preview (first release)**: M0+M1 — inline/tail + 14 native components +
   Widget off by default + profiles + Artifact/Revision + minimal read-only DataRef +
   state isolation + security/accessibility baseline.
-- **v0.2**: M2 editing/versioning → M3 data/actions/display.
+- **v0.2**: M2 editing/versioning (implemented and tested) → M3 data/actions/display.
 - **v0.3**: M4 interop/adapter/SDK → M5 deep hardening.
 - Distribution: **npm + GitHub only** (no plugin marketplace).
 - Docs: English Quick start/usage first; Chinese translation after feature freeze.
